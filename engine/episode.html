@@ -251,7 +251,7 @@ async function loadVRM(url, name) {
   // Physics tuning: loose, bouncy hair; subtle chest follow-through.
   vrm.springBoneManager?.joints.forEach(j => {
     const n = j.bone.name || '';
-    if (/Bust/i.test(n)) { j.settings.stiffness = 0.5; j.settings.dragForce = 0.22; j.settings.gravityPower = 0.06; }   // noticeable, still natural
+    if (/Bust/i.test(n)) { j.settings.stiffness = 0.32; j.settings.dragForce = 0.16; j.settings.gravityPower = 0.1; }   // noticeable, still natural
     else if (/Hair/i.test(n)) {
       // Realistic hair: firm at the roots, loose at the tips, real weight, air drag so it settles instead of floating.
       let depth = 0, b = j.bone; while (b && /Hair/i.test(b.name || '')) { depth++; b = b.parent; }
