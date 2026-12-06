@@ -1552,9 +1552,76 @@ function setActive(name, line) {
   if (changed) { placeHost(set, line); EP.events.push({ type: 'whoosh', t: simT }); flashT = simT; }
   EP.lastHostOff = line.host === false;
 }
+// ---------- camera director (shot grammar studied from the reference reel) ----------
+// ~2 s per shot; mix of medium-close (chest up), medium (thigh up), wide set shots and close inserts of the action;
+// Nyx is often off-centre (a third of the frame) leaving room for what she's dealing with; slow push-ins inside a shot,
+// quick punch-ins on emphasised words; camera level at chest height, angles from straight-on to a 3/4 view.
+const INSERTS = {
+  0: () => food().clone(),
+  1: () => F.userData.flames[0].getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.05, 0)),
+  2: () => F.userData.flames[0].getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.05, 0)),
+  18: () => WP('N', 0.6, 1.08, -0.3),
+};
+const SHOT_SEQ = ['MCU', 'MED', 'MCU', 'INS', 'MED', 'MCU', 'WIDE'];
+function planShots(li, L, t, newSet) {
+  const set = EP.set, host = EP.hostVisible, n = Math.max(1, Math.min(3, Math.round(L.d / 1.9))), shots = [];
+  for (let i = 0; i < n; i++) {
+    const t0 = t + (L.d * i) / n; let type;
+    if (L.cam) type = 'SET';
+    else if (!host) type = i % 2 ? 'DIAG2' : 'DIAG';
+    else if (newSet && i === 0) type = 'WIDE';
+    else if (INSERTS[li] && n > 1 && i === n - 1) type = 'INS';
+    else { type = SHOT_SEQ[(li * 3 + i * 2) % SHOT_SEQ.length]; if (type === 'INS') type = 'MED'; }
+    const k = li * 5 + i * 3;
+    shots.push({ t0, type, yaw: [-0.42, 0.28, 0.5, -0.18, 0.12, -0.55][k % 6], u: [0.4, 0.6, 0.5, 0.62, 0.42][k % 5],
+      push: [1.0, 1.08, 1.0, 0.95][k % 4], push1: [1.18, 1.25, 1.12, 1.3][k % 4], dur: L.d / n });
+  }
+  EP.shots = shots; EP.shotI = -1;
+}
+const dirCam = { tgt: new THREE.Vector3(), snap: true };
+function directorCam() {
+  const shots = EP.shots; if (!shots || !shots.length) return false;
+  let i = 0; for (let j = 0; j < shots.length; j++) if (simT >= shots[j].t0) i = j;
+  const S = shots[i]; if (i !== EP.shotI) { EP.shotI = i; dirCam.snap = true; }
+  if (S.type === 'SET') return false;
+  const o = EP.set.position, c = EP.set.userData.cam, k = THREE.MathUtils.clamp((simT - S.t0) / S.dur, 0, 1);
+  const ease = k * k * (3 - 2 * k);
+  let zoom = S.push + (S.push1 - S.push) * ease;
+  const pk = simT - (EP.punchT ?? -9); if (pk >= 0 && pk < 1.2) zoom *= 1 + 0.16 * Math.sin(Math.min(1, pk / 0.18) * Math.PI / 2) * Math.exp(-Math.max(0, pk - 0.18) * 2.5);
+  const asp = renderer.domElement.width / renderer.domElement.height;
+  const cpos = new THREE.Vector3(o.x + c.pos[0], c.pos[1], c.pos[2]), ctgt = new THREE.Vector3(o.x + c.tgt[0], c.tgt[1], c.tgt[2]);
+  if (S.type === 'DIAG' || S.type === 'DIAG2' || S.type === 'WIDE') {      // the set's own shot, orbited a little, with a push-in
+    const off = cpos.clone().sub(ctgt); off.applyAxisAngle(new THREE.Vector3(0, 1, 0), S.type === 'DIAG2' ? S.yaw * 0.35 : S.yaw * 0.12);
+    const z = S.type === 'DIAG2' ? zoom * 1.1 : zoom;
+    camera.position.copy(ctgt).add(off.multiplyScalar(1 / z)); camera.fov = c.fov; camera.aspect = asp; camera.updateProjectionMatrix(); camera.lookAt(ctgt);
+    return true;
+  }
+  const FOV = 35, th = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
+  let subj, H;
+  if (S.type === 'INS') { subj = INSERTS[EP.line](); H = 0.46; }
+  else { const head = nb('head').getWorldPosition(new THREE.Vector3()), hips = nb('hips').getWorldPosition(new THREE.Vector3());
+    if (S.type === 'MCU') { subj = head.clone().lerp(hips, 0.22); H = 0.8; } else { subj = head.clone().lerp(hips, 0.5); H = 1.2; } }
+  if (dirCam.snap) dirCam.tgt.copy(subj); else dirCam.tgt.lerp(subj, 0.12);
+  dirCam.snap = false;
+  const base = cpos.clone().sub(ctgt); base.y = 0; base.normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), S.yaw);
+  const dist = (H / 2) / th / zoom;
+  const right = new THREE.Vector3(0, 1, 0).cross(base).normalize().negate();
+  const W = H * asp;
+  const aim = dirCam.tgt.clone();
+  if (S.type === 'INS') { camera.position.copy(aim).addScaledVector(base, dist * 0.85).add(new THREE.Vector3(0, dist * 0.45, 0)); }
+  else {
+    aim.y += H * 0.02; camera.position.y -= 0;                                  // head sits in the upper third, with headroom
+    camera.position.copy(aim).addScaledVector(base, dist).add(new THREE.Vector3(0, -0.06, 0));
+    aim.addScaledVector(right, (0.5 - S.u) * W * -1);                           // put her at screen position u
+  }
+  camera.fov = FOV; camera.aspect = asp; camera.updateProjectionMatrix(); camera.lookAt(aim);
+  if (S.type !== 'INS') mkHideOccluders(['head', 'chest']);
+  return true;
+}
 function epCamera() {
   if (EP.camOverride) { const c = EP.camOverride; camera.position.copy(c.pos); camera.fov = c.fov; camera.aspect = renderer.domElement.width / renderer.domElement.height; camera.updateProjectionMatrix(); camera.lookAt(c.tgt); return; }
   if (!EP.cam || !EP.set) return;
+  if (EP.cam !== 'pocket' && !EP.noDirector && directorCam()) return;
   if (EP.cam === 'pocket') { const p = PROPS.candy.getWorldPosition(new THREE.Vector3()); camera.position.copy(p.clone().add(new THREE.Vector3(0.12, 0.06, 0.5))); camera.fov = 30; camera.aspect = renderer.domElement.width / renderer.domElement.height; camera.updateProjectionMatrix(); camera.lookAt(p.clone().add(new THREE.Vector3(0, 0.08, 0))); return; }
   const o = EP.set.position, c = EP.cam, k = Math.min(1, (simT - EP.camT0) / 6) * 0.06;       // slow push-in
   const pos = new THREE.Vector3(o.x + c.pos[0], c.pos[1], c.pos[2]), tgt = new THREE.Vector3(o.x + c.tgt[0], c.tgt[1], c.tgt[2]);
@@ -1582,6 +1649,7 @@ function runEpisode(t) {
     if (L.emote) EP.events.push({ type: 'emote', t: t + L.emote[1] }), setTimeoutSim(() => emote(L.emote[0]), L.emote[1]);
     (L.sfx || []).forEach(s => EP.events.push({ type: s, t }));
     epLabels(L.labels); EP.fx = L.fx; EP.fxT0 = t;
+    planShots(li, L, t, newSet);
   }
   EP.lk = (lt - L.t) / L.d; if (L.act && !EP.pip) L.act(EP.lk, 1 / 60);
   if (EP.pip) { const k = Math.floor((lt - L.t) / 1.1) % 4; const g = ['explain', 'spread', 'point', 'chin'][k]; if (EP.pipG !== g) { EP.pipG = g; setGesture(k % 2 ? 'left' : 'right', g === 'point' ? 'explain' : g, t, 0.5); setGesture(k % 2 ? 'right' : 'left', 'side', t, 0.6); } }
@@ -1589,6 +1657,7 @@ function runEpisode(t) {
   const words = L.w.split(/\s+/), per = L.d * 0.9 / words.length, wi = Math.min(words.length - 1, Math.floor((lt - L.t) / per));
   const raw = words[wi].replace(/…/g, ''), hi = raw.includes('*');
   if (wi !== EP.word) { EP.word = wi; if (hi) body.nodT = t;
+    if (hi) EP.punchT = t;
     if (EP.hostVisible || EP.pip) { EP.bobV = (EP.bobV || 0) - (hi ? 0.28 : 0.1); EP.rollT = (EP.rollT || 0.035) * -1; EP.tiltKick = (hi ? 1 : 0.5); } } showCap(hi ? `<span class="hi">${raw.replace(/\*/g, '')}</span>` : raw);
   face.talk = (EP.hostVisible || EP.pip) && !(L.act && EP.noTalk);
   if (lt > MW_LEN) { EP.t0 = null; showCap(''); }
@@ -1842,11 +1911,11 @@ function mkCamera() {
   mkHideOccluders();
 }
 const mkRay = new THREE.Raycaster();
-function mkHideOccluders() {   // props between the camera and Nyx's body get hidden for that frame (like a film crew moving them off-frame)
+function mkHideOccluders(bones) {   // props between the camera and Nyx's body get hidden for that frame (like a film crew moving them off-frame)
   const set = EP.set; if (!set) return;
   for (const ch of set.children) if (ch.userData.mkHid) { ch.visible = true; ch.userData.mkHid = false; }
   set.updateMatrixWorld(true);
-  for (const n of ['head', 'chest', 'hips', 'leftHand', 'rightHand', 'leftLowerLeg', 'rightLowerLeg', 'leftFoot', 'rightFoot']) {
+  for (const n of bones || ['head', 'chest', 'hips', 'leftHand', 'rightHand', 'leftLowerLeg', 'rightLowerLeg', 'leftFoot', 'rightFoot']) {
     const p = nb(n).getWorldPosition(new THREE.Vector3()), d = p.clone().sub(camera.position), L = d.length();
     mkRay.set(camera.position, d.normalize()); mkRay.far = L - 0.12;
     for (const h of mkRay.intersectObjects(set.children, true)) {
@@ -1864,6 +1933,32 @@ function mkJoints() {   // world positions of Nyx's joints matching the tracker'
   const nose = head.clone().add(new THREE.Vector3(0, 0.06, 0.1).applyQuaternion(hq)).toArray().map(v => Math.round(v * 1e4) / 1e4);
   return { 0: nose, 11: g('leftUpperArm'), 12: g('rightUpperArm'), 13: g('leftLowerArm'), 14: g('rightLowerArm'), 15: g('leftHand'), 16: g('rightHand'),
     23: g('leftUpperLeg'), 24: g('rightUpperLeg'), 25: g('leftLowerLeg'), 26: g('rightLowerLeg'), 27: g('leftFoot'), 28: g('rightFoot') };
+}
+
+
+// ---------- motion-captured talking gestures (upper body), played while Nyx explains from the face-cam ----------
+const GL = { data: null, cur: null, w: 0, n: 0, last: {} };
+const mirName = n => n.startsWith('left') ? 'right' + n.slice(4) : n.startsWith('right') ? 'left' + n.slice(5) : n;
+function glPick(t) {
+  const C = GL.data.clips; const i = (GL.n * 7 + 3) % C.length; GL.n++;
+  GL.cur = { c: C[i], mir: GL.n % 2 === 0, t0: t, sp: 0.85 + ((GL.n * 37) % 10) / 40, snap: { ...GL.last } };
+}
+function stepGestures(t, dt) {
+  if (!GL.data) return;
+  const want = EP.pip && !EP.noGest ? 1 : 0; GL.w += (want - GL.w) * (1 - Math.exp(-dt * 5));
+  if (GL.w < 0.01) { GL.cur = null; return; }
+  if (!GL.cur || (t - GL.cur.t0) * 30 * GL.cur.sp >= GL.cur.c.q.length - 1) glPick(t);
+  const g = GL.cur, fi = Math.min(g.c.q.length - 1, (t - g.t0) * 30 * g.sp), f0 = Math.floor(fi), f1 = Math.min(g.c.q.length - 1, f0 + 1), fr = fi - f0;
+  const fade = THREE.MathUtils.smoothstep((t - g.t0) / 0.4, 0, 1);
+  const qa = new THREE.Quaternion(), qb = new THREE.Quaternion();
+  for (const bn of GL.data.bones) {
+    const src = g.mir ? mirName(bn) : bn, A = g.c.q[f0][src], B = g.c.q[f1][src]; const node = nb(bn); if (!A || !B || !node) continue;
+    qa.fromArray(A); qb.fromArray(B); qa.slerp(qb, fr); if (g.mir) qa.set(qa.x, -qa.y, -qa.z, qa.w);
+    const tgt = g.snap[bn] && fade < 1 ? g.snap[bn].clone().slerp(qa, fade) : qa.clone();
+    GL.last[bn] = tgt.clone();
+    node.quaternion.slerp(tgt, GL.w * 0.92);
+  }
+  vrm.scene.updateMatrixWorld(true);
 }
 
 // ---------- step / loop ----------
@@ -1892,6 +1987,7 @@ function step(dt, settling = false) {
     solveArm(side, pos, pole, palm, axis);
     setFingers(side, sp.f.map((s2, i) => THREE.MathUtils.clamp(s2.up(r.fingers[i], dt, 4, 0.6), 0, 1.1)), r.spread);
   }
+  if (EP.on) stepGestures(t, dt);
   updateFace(t, dt);
   { const n = Math.max(1, Math.ceil(dt * 240)); for (let i = 0; i < n; i++) vrm.update(dt / n); }   // sub-stepped physics: no hair pops on hard bounces
   stepCharm(dt);
@@ -1948,6 +2044,8 @@ if (!RENDER) renderer.setAnimationLoop(() => { const d = Math.min(clock.getDelta
 
 // Deterministic hooks for frame-by-frame video export.
 window.studio = {
+  gestLoad: (d) => { GL.data = d; return d.clips.length; },
+  mkLocal: () => { const o = {}; for (const n of MK_BONES) { const b = nb(n); if (b) o[n] = b.quaternion.toArray().map(v => Math.round(v * 1e4) / 1e4); } return o; },
   bustDev: () => { let m = 0; vrm.springBoneManager.joints.forEach(j => { if (/Bust1/i.test(j.bone.name)) { const r = j.bone.userData.bRest || (j.bone.userData.bRest = j.bone.quaternion.clone()); m = Math.max(m, j.bone.quaternion.angleTo(r) * 57.3); } }); return m; },
   mkOcc: () => ({ hid: EP.set ? EP.set.children.filter(c => c.userData.mkHid).length : -1, set: EP.set === SETS.Y ? "Y" : "K", cam: camera.position.toArray(), n: EP.set?.children.length }),
   load: async (url) => loadVRM(url, 'model'),
