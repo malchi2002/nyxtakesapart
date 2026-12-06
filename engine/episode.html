@@ -247,11 +247,12 @@ async function loadVRM(url, name) {
       const c = new VRMSpringBoneCollider(new VRMSpringBoneColliderShapeCapsule({ offset: new THREE.Vector3(), tail, radius: r })); node.add(c); colliders.push(c);
     }
     shoulderGroup = { colliders, name: 'shoulders' };
+    window.__armGroup = { colliders: colliders.slice(-6), name: 'arms' };
   }
   // Physics tuning: loose, bouncy hair; subtle chest follow-through.
   vrm.springBoneManager?.joints.forEach(j => {
     const n = j.bone.name || '';
-    if (/Bust/i.test(n)) { j.settings.stiffness = 0.16; j.settings.dragForce = 0.09; j.settings.gravityPower = 0.12; }   // noticeable, still natural
+    if (/Bust/i.test(n)) { j.settings.stiffness = 0.16; j.settings.dragForce = 0.09; j.settings.gravityPower = 0.12; if (window.__armGroup && !j.colliderGroups.includes(window.__armGroup)) j.colliderGroups.push(window.__armGroup); }   // noticeable, still natural
     else if (/Hair/i.test(n)) {
       // Realistic hair: firm at the roots, loose at the tips, real weight, air drag so it settles instead of floating.
       let depth = 0, b = j.bone; while (b && /Hair/i.test(b.name || '')) { depth++; b = b.parent; }
@@ -378,6 +379,7 @@ function bodyPush(p, margin) {      // returns how far (world vector) p must mov
   }
   for (const bp of BODY_PARTS) {
     if (BODY_SLICES && !/Leg/.test(bp.a)) continue;
+    if (/Leg/.test(bp.a) && EP.on && (PS.squat?.x || 0) > 0.25) continue;
     const raw = n => vrm.humanoid.getRawBoneNode(n), na = raw(bp.a), nb2 = raw(bp.b); if (!na || !nb2) continue;
     const A = na.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, bp.y0, 0)), Bv = nb2.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, bp.y1, 0));
     const q = na.getWorldQuaternion(new THREE.Quaternion()), qi = q.clone().invert();
@@ -674,11 +676,11 @@ function animateBody(t, dt) {
   const nod = Math.exp(-Math.pow((t - body.nodT - 0.15) / 0.13, 2)) * 0.14;
   let yawT = 0.06 + Math.sin(t * 0.7) * 0.05 - twist * 0.6, pitchT = 0.08 + Math.sin(t * 1.1) * 0.025;
   if (body.look === 'door') { yawT = -0.05; pitchT = 0.42; }
-  if (EP.on) { yawT += EP.headYaw || 0; pitchT += EP.headPitch || 0; }
+  if (EP.on) { yawT += EP.headYaw || 0; pitchT += EP.headPitch || 0; if (EP.pip) { yawT = Math.sin(t * 0.7) * 0.05; pitchT = 0.02; } }
   const yaw = S.yaw.up(yawT, dt, 2.2, 0.6), pitch = S.pitch.up(pitchT, dt, 2.6, 0.55);
   nb('neck').rotation.set(pitch * 0.4 - pitchJ * 0.6, yaw * 0.5, -roll * 0.4 - rollJ * 0.6);
   nb('head').rotation.set(pitch * 0.6 + nod + face.headCur[0] - pitchJ * 0.3, yaw * 0.5, Math.sin(t * 0.6 + 1) * 0.04 + face.headCur[1] - roll * 0.3 - rollJ * 0.3);
-  lookTarget.position.copy(body.look === 'door' ? new THREE.Vector3(0, DOOR_Y, machineWorldFront()) : camera.position);
+  lookTarget.position.copy(body.look === 'door' ? new THREE.Vector3(0, DOOR_Y, machineWorldFront()) : (EP.on && EP.pip) ? new THREE.Vector3(SETS.P.position.x + 0.06, 1.39, 0.62) : camera.position);
   if (EP.on) vrm.scene.position.set(EP.hostPos.x + (EP.bodyX || 0), (EP.yOff || 0) + (EP.bodyY || 0), EP.hostPos.z); else vrm.scene.position.set(bx, rig.baseY + by, rig.baseZ + bz);
 }
 
@@ -1117,8 +1119,8 @@ function room(g, wallTex, floorTex, w = 6) {
   const lab = wallTex === tealWall;
   vbox(g, lab ? 'tile' : 'planks', -6, -1, -6, 12, 1, 12);
   vbox(g, lab ? 'quartz' : 'planks', -6, 0, -3.2, 12, 7, 1);
-  for (const x of [-4, -1, 2, 5]) vbox(g, lab ? 'stone' : 'log', x - 0.5, 0, -2.7, 1, 7, 0.5);
-  vbox(g, 'darkPlanks', -6, 0, -2.7, 12, 0.3, 0.2);
+  for (const x of [-4, -1, 2, 5]) vbox(g, lab ? 'stone' : 'log', x - 0.5, 0, -2.2, 1, 7, 0.5);
+  vbox(g, 'darkPlanks', -6, 0, -2.2, 12, 0.3, 0.2);
 }
 const texCache = {};
 function pixTex(key, w, h, draw, rep = [1, 1]) {      // chunky pixel-art textures, like the reference look
@@ -1198,10 +1200,10 @@ function voxelTree(parent, x, z, h = 4) {
 const K = makeSet('K', 40, '#a6d4fa');
 { vbox(K, 'planks', -6, -1, -6, 12, 1, 12);                                   // plank floor
   vbox(K, 'planks', -6, 0, -3, 12, 7, 1);                                     // back wall
-  for (const x of [-4, -1, 2, 5]) vbox(K, 'log', x - 0.5, 0, -2.5, 1, 7, 0.5); // log pillars
+  for (const x of [-4, -1, 2, 5]) vbox(K, 'log', x - 0.5, 0, -2.0, 1, 7, 0.5); // log pillars (proud of the wall)
   vbox(K, 'glass', 0.6 / VB - 1, 2.4, -2.9, 2, 2, 0.2, { cast: false });         // window
   const sky = mk(new THREE.PlaneGeometry(1.2, 1.2), new THREE.MeshBasicMaterial({ map: T.sky() }), 0.6, 1.7, -1.55, K); sky.castShadow = sky.receiveShadow = false;
-  vbox(K, 'darkPlanks', -6, 0, -2.5, 12, 0.3, 0.2);                           // skirting
+  vbox(K, 'darkPlanks', -6, 0, -2.0, 12, 0.3, 0.2);                           // skirting
   // table: plank top on log legs
   vpiece(K, 'planks', 0, 0.755, 0, 1.1, 0.06, 0.64);
   for (const [x, z] of [[-0.48, -0.24], [0.48, -0.24], [-0.48, 0.24], [0.48, 0.24]]) vpiece(K, 'log', x, 0.36, z, 0.08, 0.72, 0.08);
@@ -1342,6 +1344,15 @@ const N9 = makeSet('N', 200, '#f1e4c6'); room(N9, creamWall, plankTex);
   N9.userData.camIn = { pos: [0.42, 1.2, 1.05], tgt: [0.4, 1.1, -0.5], fov: 40 };
 }
 
+// ---- P. PiP studio: a cosy workshop corner for her face-cam while diagrams are on screen ----
+const PIP = makeSet('P', 220, '#a6d4fa');
+{ vbox(PIP, 'planks', -4, -1, -4, 8, 1, 8); vbox(PIP, 'planks', -4, 0, -2.2, 8, 6, 1);
+  vbox(PIP, 'log', -1.6, 0, -1.3, 0.5, 6, 0.5); vbox(PIP, 'log', 1.1, 0, -1.3, 0.5, 6, 0.5);
+  vpiece(PIP, 'darkPlanks', 0.1, 1.62, -0.62, 1.0, 0.05, 0.22);
+  for (let i = 0; i < 5; i++) vpiece(PIP, ['#e8553a', '#f2c14e', '#4f8bff', '#7cc35a', '#c8743a'][i], -0.3 + i * 0.17, 1.7, -0.62, 0.09, 0.11, 0.09);
+  vpiece(PIP, 'iron', -0.45, 1.25, -0.66, 0.3, 0.22, 0.12); const pl = new THREE.PointLight('#ffd9a8', 1.6, 3, 1.5); pl.position.set(0.5, 1.9, 0.6); PIP.add(pl);
+  PIP.userData.pipHost = { pos: [0, -0.35], yaw: 0 }; PIP.userData.pipCam = { pos: [0.06, 1.39, 0.62], tgt: [0, 1.31, -0.35], fov: 30 }; PIP.userData.cam = PIP.userData.pipCam;
+}
 // ---------- standing gestures (extra) ----------
 Object.assign(GESTURES, {
   side: (s, B, P) => ({ pos: B.at(0.2, -0.4, 0.02), pole: B.dir(0.3, 0, -1), palm: B.dir(-1, 0, 0.1), axis: B.dir(0.05, -1, 0.1), fingers: RELAX }),
@@ -1523,9 +1534,10 @@ for (const l of MW) { const n = l.w.split(/\s+/).length; l.d = Math.max(1.4, n *
 let MW_LEN = tAcc + 1.2;
 
 function placeHost(set, line) {
-  const h = set.userData.host;
-  EP.hostVisible = !!h;
-  vrm.scene.visible = EP.hostVisible;
+  let h = set.userData.host; EP.pip = false;
+  if (!h && EP.on && SETS.P) { h = SETS.P.userData.pipHost; set = SETS.P; EP.pip = true; }
+  EP.hostVisible = !!h && !EP.pip;
+  vrm.scene.visible = !!h;
   if (!h) return;
   EP.hostPos.set(set.position.x + h.pos[0], 0, h.pos[1]); EP.yaw = h.yaw || 0;
   vrm.scene.position.copy(EP.hostPos); vrm.scene.position.y += EP.yOff || 0; EP.yawBase = 0; vrm.scene.rotation.y = EP.yaw; vrm.scene.updateMatrixWorld(true);
@@ -1562,7 +1574,8 @@ function runEpisode(t) {
     EP.line = li; EP.flag = 0; EP.lineT0 = t;
     if (newSet) { allPropsAway(); Object.assign(POSE, { squat: 0, lean: 0, turn: 0, lookYaw: 0, lookPitch: 0 }); }
     setActive(L.set, L);
-    if (L.start) L.start();
+    if (EP.pip) { Object.assign(POSE, { squat: 0, lean: 0, turn: 0, lookYaw: 0, lookPitch: 0 }); setGesture('right', 'explain', t); setGesture('left', 'side', t, 0.5); if (!L.face) setFace(['Happy', 'Excited', 'Thinking', 'Smug'][li % 4]); }
+    if (L.start && !EP.pip) L.start();
     if (newSet) { PS.squat.x = POSE.squat; PS.squat.v = 0; PS.turn.x = POSE.turn; PS.turn.v = 0; PS.lean.x = POSE.lean; PS.lean.v = 0; }
     if (L.R) setGesture('right', L.R, t); if (L.L) setGesture('left', L.L, t, 0.5);
     if (L.face) setFace(L.face);
@@ -1570,13 +1583,14 @@ function runEpisode(t) {
     (L.sfx || []).forEach(s => EP.events.push({ type: s, t }));
     epLabels(L.labels); EP.fx = L.fx; EP.fxT0 = t;
   }
-  EP.lk = (lt - L.t) / L.d; if (L.act) L.act(EP.lk, 1 / 60);
+  EP.lk = (lt - L.t) / L.d; if (L.act && !EP.pip) L.act(EP.lk, 1 / 60);
+  if (EP.pip) { const k = Math.floor((lt - L.t) / 1.1) % 4; const g = ['explain', 'spread', 'point', 'chin'][k]; if (EP.pipG !== g) { EP.pipG = g; setGesture(k % 2 ? 'left' : 'right', g === 'point' ? 'explain' : g, t, 0.5); setGesture(k % 2 ? 'right' : 'left', 'side', t, 0.6); } }
   // captions: one word at a time
   const words = L.w.split(/\s+/), per = L.d * 0.9 / words.length, wi = Math.min(words.length - 1, Math.floor((lt - L.t) / per));
   const raw = words[wi].replace(/…/g, ''), hi = raw.includes('*');
   if (wi !== EP.word) { EP.word = wi; if (hi) body.nodT = t;
-    if (EP.hostVisible) { EP.bobV = (EP.bobV || 0) - (hi ? 0.28 : 0.1); EP.rollT = (EP.rollT || 0.035) * -1; EP.tiltKick = (hi ? 1 : 0.5); } } showCap(hi ? `<span class="hi">${raw.replace(/\*/g, '')}</span>` : raw);
-  face.talk = EP.hostVisible && !(L.act && EP.noTalk);
+    if (EP.hostVisible || EP.pip) { EP.bobV = (EP.bobV || 0) - (hi ? 0.28 : 0.1); EP.rollT = (EP.rollT || 0.035) * -1; EP.tiltKick = (hi ? 1 : 0.5); } } showCap(hi ? `<span class="hi">${raw.replace(/\*/g, '')}</span>` : raw);
+  face.talk = (EP.hostVisible || EP.pip) && !(L.act && EP.noTalk);
   if (lt > MW_LEN) { EP.t0 = null; showCap(''); }
 }
 const simTimers = [];
@@ -1702,7 +1716,7 @@ function bkFrame() {
   const out = { cam: Array.from(camera.matrixWorld.elements).map(r5), fov: camera.fov, host: vrm.scene.visible ? 1 : 0,
     bones: [], morph: BK.morphMeshes.map(m => Array.from(m.morphTargetInfluences).map(x => Math.round(x * 1000) / 1000)),
     key: [key.position.x, key.position.y, key.position.z, key.target.position.x, key.target.position.y, key.target.position.z].map(r5),
-    bg: scene.background?.isColor ? scene.background.toArray().map(r5) : null, ob: {}, mt: {}, st: EP.state };
+    bg: scene.background?.isColor ? scene.background.toArray().map(r5) : null, ob: {}, mt: {}, st: EP.state, pip: EP.pip ? 1 : 0 };
   for (const b of BK.bones) out.bones.push(...b.matrixWorld.elements);
   out.bones = out.bones.map(r5);
   BK.objs.forEach((o, i) => { const rec = [...Array.from(o.matrixWorld.elements).map(r5), effVis(o) ? 1 : 0, o.isLight ? r5(o.intensity) : 0];

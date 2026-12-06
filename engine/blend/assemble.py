@@ -167,6 +167,77 @@ for nm, seq in mtracks.items():
                 put(mfc, f'nodes["{node.name}"].inputs[{list(node.inputs).index(inp)}].default_value', 0, fs, np.array([r[6] for _, r in seq], np.float32))
 print('materials keyed', round(time.time() - t0, 1))
 
+# ---------------- pixel textures: upscale x16 (nearest) and filter linearly -> crisp blocks, no shimmering when the camera moves ----------------
+done = set()
+for m in bpy.data.materials:
+    if not m.node_tree or m.name.startswith('MToon') or m in []: continue
+    for nd in m.node_tree.nodes:
+        if nd.type == 'TEX_IMAGE' and nd.image and nd.interpolation == 'Closest' and max(nd.image.size) <= 64:
+            im = nd.image
+            if im.name not in done:
+                w, h = im.size; px = np.array(im.pixels[:], np.float32).reshape(h, w, 4)
+                big = np.repeat(np.repeat(px, 16, 0), 16, 1)
+                nb = bpy.data.images.new(im.name + '_x16', w * 16, h * 16, alpha=True); nb.pixels.foreach_set(big.ravel()); nb.pack()
+                try: nb.colorspace_settings.name = im.colorspace_settings.name
+                except Exception: pass
+                done.add(im.name); im['x16'] = nb.name
+            nd.image = bpy.data.images[im['x16']] if 'x16' in im else nd.image
+            nd.interpolation = 'Linear'
+print('upscaled pixel textures', len(done))
+
+# ---------------- soft contact: skin/clothes give way where her hands and forearms press ----------------
+def presser_points(side):
+    me = bpy.data.meshes.new(f'Presser_{side}'); pts = []
+    for bname, n in ((f'J_Bip_{side}_LowerArm', 6), (f'J_Bip_{side}_Hand', 3)):
+        b = arm.data.bones.get(bname)
+        if not b: continue
+        h, t = b.head_local, b.tail_local
+        for i in range(n): pts.append(((bname, (i + 0.5) / n), h + (t - h) * ((i + 0.5) / n)))
+    me.from_pydata([AW @ p for _, p in pts], [], []); me.update()
+    ob = bpy.data.objects.new(f'Presser_{side}', me); sc.collection.objects.link(ob); ob.parent = arm
+    mod = ob.modifiers.new('Armature', 'ARMATURE'); mod.object = arm
+    for vi, ((bname, _), _) in enumerate(pts): ob.vertex_groups.get(bname) or ob.vertex_groups.new(name=bname); ob.vertex_groups[bname].add([vi], 1.0, 'REPLACE')
+    ob.hide_render = True; ob.display_type = 'WIRE'
+    return ob
+def dent_group(body_ob, side):
+    vg = body_ob.vertex_groups.new(name=f'DentMask_{side}')
+    own = [g.index for g in body_ob.vertex_groups if g.name.startswith(f'J_Bip_{side}_') and any(k in g.name for k in ('Shoulder', 'Arm', 'Hand', 'Thumb', 'Index', 'Middle', 'Ring', 'Little'))]
+    for v in body_ob.data.vertices:
+        w_own = sum(g.weight for g in v.groups if g.group in own)
+        vg.add([v.index], max(0.0, 1.0 - w_own * 1.5), 'REPLACE')
+def dent_tree(name, presser, mask, radius=0.045, depth=0.7):
+    ng = bpy.data.node_groups.new(name, 'GeometryNodeTree')
+    ng.interface.new_socket('Geometry', in_out='INPUT', socket_type='NodeSocketGeometry'); ng.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    N = ng.nodes; L = ng.links
+    gi = N.new('NodeGroupInput'); go = N.new('NodeGroupOutput')
+    oi = N.new('GeometryNodeObjectInfo'); oi.inputs['Object'].default_value = presser; oi.transform_space = 'RELATIVE'
+    prox = N.new('GeometryNodeProximity'); prox.target_element = 'POINTS'
+    pos = N.new('GeometryNodeInputPosition'); nat = N.new('GeometryNodeInputNamedAttribute'); nat.data_type = 'FLOAT'; nat.inputs['Name'].default_value = mask
+    sub = N.new('ShaderNodeVectorMath'); sub.operation = 'SUBTRACT'
+    nrm = N.new('ShaderNodeVectorMath'); nrm.operation = 'NORMALIZE'
+    amt = N.new('ShaderNodeMath'); amt.operation = 'SUBTRACT'; amt.inputs[0].default_value = radius
+    clamp = N.new('ShaderNodeMath'); clamp.operation = 'MAXIMUM'; clamp.inputs[1].default_value = 0.0
+    k = N.new('ShaderNodeMath'); k.operation = 'MULTIPLY'; k.inputs[1].default_value = depth
+    km = N.new('ShaderNodeMath'); km.operation = 'MULTIPLY'
+    sc_ = N.new('ShaderNodeVectorMath'); sc_.operation = 'SCALE'
+    sp = N.new('GeometryNodeSetPosition')
+    L.new(oi.outputs['Geometry'], prox.inputs[0])
+    L.new(pos.outputs[0], sub.inputs[0]); L.new(prox.outputs['Position'], sub.inputs[1]); L.new(sub.outputs[0], nrm.inputs[0])
+    L.new(prox.outputs['Distance'], amt.inputs[1]); L.new(amt.outputs[0], clamp.inputs[0]); L.new(clamp.outputs[0], k.inputs[0])
+    L.new(k.outputs[0], km.inputs[0]); L.new(nat.outputs[0] if 'Attribute' not in nat.outputs else nat.outputs['Attribute'], km.inputs[1])
+    L.new(nrm.outputs[0], sc_.inputs[0]); L.new(km.outputs[0], sc_.inputs['Scale'])
+    L.new(gi.outputs[0], sp.inputs['Geometry']); L.new(sc_.outputs[0], sp.inputs['Offset']); L.new(sp.outputs[0], go.inputs[0])
+    return ng
+body_ob = next((o for o in vrm_objs if o.type == 'MESH' and o.name.startswith('Body')), None)
+if body_ob:
+    for side in ('L', 'R'):
+        pr = presser_points(side); dent_group(body_ob, side)
+        md = body_ob.modifiers.new(f'SoftContact_{side}', 'NODES'); md.node_group = dent_tree(f'SoftContact_{side}', pr, f'DentMask_{side}')
+        arm_i = [i for i, m in enumerate(body_ob.modifiers) if m.type == 'ARMATURE'][0]
+        with bpy.context.temp_override(object=body_ob, active_object=body_ob):
+            bpy.ops.object.modifier_move_to_index(modifier=md.name, index=arm_i + 1)
+    print('soft contact on', body_ob.name, [m.name for m in body_ob.modifiers])
+
 # ---------------- camera ----------------
 cam_data = bpy.data.cameras.new('Cam'); cam = bpy.data.objects.new('Cam', cam_data); sc.collection.objects.link(cam); sc.camera = cam
 cam_data.sensor_fit = 'VERTICAL'; cam_data.clip_start = 0.02; cam_data.clip_end = 200
@@ -182,6 +253,12 @@ for i in range(4): put(cfc, 'rotation_quaternion', i, fr_axis, CQ[:, i])
 cam_data.sensor_height = 24.0
 put(dfc, 'lens', 0, fr_axis, np.array([12.0 / math.tan(v / 2) for v in FV], np.float32))
 
+# ---------------- PiP face-cam: second camera on her in the workshop corner + its own (linked) scene ----------------
+pip_d = bpy.data.cameras.new('PipCam'); pip = bpy.data.objects.new('PipCam', pip_d); sc.collection.objects.link(pip)
+pip_d.sensor_fit = 'VERTICAL'; pip_d.sensor_height = 24.0; pip_d.lens = 12.0 / math.tan(math.radians(30) / 2); pip_d.clip_start = 0.02
+pp = C @ Vector((220 + 0.06, 1.39, 0.62)); pt = C @ Vector((220 + 0.0, 1.31, -0.35))
+pip.location = pp; pip.rotation_mode = 'QUATERNION'; pip.rotation_quaternion = (pt - pp).to_track_quat('-Z', 'Y')
+PIPF = np.array([fr.get('pip', 0) for fr in frames], np.float32)
 # ---------------- light: sun follows each set + sky world ----------------
 sun_d = bpy.data.lights.new('Sun', 'SUN'); sun_d.energy = 1.9; sun_d.angle = math.radians(3.5); sun_d.color = (1.0, 0.95, 0.88)
 sun = bpy.data.objects.new('Sun', sun_d); sc.collection.objects.link(sun); sun.rotation_mode = 'QUATERNION'
@@ -280,6 +357,10 @@ for coll in (bpy.data.objects, bpy.data.cameras, bpy.data.lights, bpy.data.world
             ad = x.animation_data
             if ad and ad.action and hasattr(ad, 'action_slot') and ad.action_slot is None and len(ad.action.slots):
                 ad.action_slot = ad.action.slots[0]
+# linked scene for the PiP pass (same objects/animation, its own camera + size + output)
+pipsc = sc.copy(); pipsc.name = 'PiP'
+pipsc.camera = pip; pipsc.render.resolution_x, pipsc.render.resolution_y = 540, 720
+pipsc.render.filepath = '//Nyx_microwave_pip_'
 bpy.ops.file.pack_all()
 bpy.ops.wm.save_as_mainfile(filepath=OUT, compress=True)
 print('saved', OUT, round(time.time() - t0, 1))
