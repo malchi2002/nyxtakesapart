@@ -1,5 +1,6 @@
 """Build the Blender (Eevee) version of the episode from the three.js bake.
 usage: python3 assemble.py BAKE_DIR VRM OUT_BLEND [render_test_frames...]"""
+import os
 import sys, json, math, os, time
 sys.path.insert(0, '/home/claude/blend')
 from common import setup
@@ -184,6 +185,61 @@ for m in bpy.data.materials:
             nd.image = bpy.data.images[im['x16']] if 'x16' in im else nd.image
             nd.interpolation = 'Linear'
 print('upscaled pixel textures', len(done))
+# ---------------- wood: smooth hand-painted planks / bark / log ends instead of blocky 16px game textures ----------------
+from scipy.ndimage import gaussian_filter
+def _noise(shape, sig, rs):
+    n = rs.standard_normal(shape); n = gaussian_filter(n, sig, mode='wrap'); return n / (n.std() + 1e-6)
+def paint_wood(kind, base, S=512, seed=1):
+    rs = np.random.default_rng(seed); y, x = np.mgrid[0:S, 0:S] / S; base = np.array(base, np.float32)
+    if kind == 'planks':
+        NP = 4; band = (y * NP) % 1.0; idx = np.floor(y * NP).astype(int)
+        tone = 1 + 0.07 * rs.standard_normal(NP + 1)[idx]
+        warp = _noise((S, S), (6, 40), rs) * 0.02
+        grain = 0.5 + 0.5 * np.sin((y * NP * 7 + warp * 30 + _noise((S, S), (2, 60), rs) * 0.4) * 2 * np.pi)
+        v = tone * (0.9 + 0.12 * grain) * (1 + 0.05 * _noise((S, S), 3, rs))
+        gap = np.exp(-((np.minimum(band, 1 - band)) / 0.022) ** 2); v *= 1 - 0.45 * gap
+        v *= 1 + 0.06 * np.clip((band - 0.08) / 0.2, 0, 1) * (1 - band)                   # soft rounded top of each board
+        seam_x = (np.array([0.3, 0.75, 0.1, 0.55, 0.9])[idx] - x) % 1.0
+        v *= 1 - 0.35 * np.exp(-(np.minimum(seam_x, 1 - seam_x) / 0.008) ** 2)
+    elif kind == 'bark':
+        warp = _noise((S, S), (40, 4), rs)
+        v = 0.88 + 0.16 * np.sin((x * 9 + warp * 0.25) * 2 * np.pi) * (0.6 + 0.4 * _noise((S, S), (30, 3), rs))
+        v *= 1 - 0.25 * np.clip(_noise((S, S), (25, 2), rs) - 1.2, 0, 1)
+    else:   # log end: rings
+        r = np.hypot(x - 0.5, y - 0.5) + _noise((S, S), 20, rs) * 0.01
+        v = 0.92 + 0.1 * np.sin(r * 2 * np.pi * 9); v *= np.where(r > 0.44, 0.75, 1.0)
+    col = np.clip(base[None, None, :] * v[..., None], 0, 1)
+    return np.concatenate([col, np.ones((S, S, 1), np.float32)], -1)
+def wood_kind(px):
+    g = px[..., :3].mean(-1); hsv_m = px[..., :3].reshape(-1, 3).mean(0)
+    import colorsys; hh, ss, vv = colorsys.rgb_to_hsv(*hsv_m)
+    if not (0.04 < hh < 0.13 and ss > 0.4): return None
+    rows, cols = g.mean(1), g.mean(0)
+    if rows.std() > 2.2 * cols.std() and rows.std() > 0.03: return 'planks'
+    if cols.std() > 2.2 * rows.std() and cols.std() > 0.03: return 'bark'
+    c = g[g.shape[0] // 4: 3 * g.shape[0] // 4, g.shape[1] // 4: 3 * g.shape[1] // 4].mean(); e = np.concatenate([g[0], g[-1], g[:, 0], g[:, -1]]).mean()
+    if abs(c - e) > 0.06 and min(rows.std(), cols.std()) > 0.02: return 'ring'
+    return None
+WOOD = os.environ.get('WOOD', 'painted'); wood_done = {}
+if WOOD == 'painted':
+    for m in bpy.data.materials:
+        if not m.node_tree or m.name.startswith('MToon'): continue
+        for nd in m.node_tree.nodes:
+            if nd.type != 'TEX_IMAGE' or not nd.image or not nd.image.name.endswith('_x16'): continue
+            src = bpy.data.images.get(nd.image.name[:-4])
+            if src is None: continue
+            if src.name not in wood_done:
+                w, h = src.size; px = np.array(src.pixels[:], np.float32).reshape(h, w, 4)[::-1]
+                kd = wood_kind(px); wood_done[src.name] = None
+                if kd:
+                    base = px[..., :3].reshape(-1, 3).mean(0) * 1.04
+                    arr = paint_wood(kd, base, seed=len(wood_done))[::-1]
+                    ni = bpy.data.images.new(src.name + '_wood', 512, 512, alpha=True); ni.pixels.foreach_set(arr.astype(np.float32).ravel()); ni.pack()
+                    try: ni.colorspace_settings.name = src.colorspace_settings.name
+                    except Exception: pass
+                    wood_done[src.name] = ni; print('wood', src.name, kd)
+            if wood_done.get(src.name): nd.image = wood_done[src.name]; nd.interpolation = 'Linear'
+
 
 # ---------------- soft contact: skin/clothes give way where her hands and forearms press ----------------
 def presser_points(side):
@@ -325,6 +381,50 @@ for o in vrm_objs:
         if md.type == 'NODES' and md.node_group and 'Outline' in md.node_group.name:
             mats_here = [m.name for m in o.data.materials if m]
             pass
+# ---------------- reference-reel look: pixel-art textures on the body + clothes, flat bright toon shading, no outlines ----------------
+STYLE = os.environ.get('STYLE', 'mika')
+if STYLE == 'mika':
+    PIX = int(os.environ.get('PIX', '16')); pdone = {}
+    for m in bpy.data.materials:
+        if m.name.startswith('MToon Outline'): continue
+        try: mt = m.vrm_addon_extension.mtoon1
+        except Exception: continue
+        if not mt.enabled if hasattr(mt, 'enabled') else False: continue
+        ext = mt.extensions.vrmc_materials_mtoon
+        try: ext.outline_width_mode = 'none'
+        except Exception: pass
+        if 'SKIN' in m.name: continue          # skin keeps the tuned flat tone (toon edits made it render pure white)
+        face_like = any(k in m.name for k in ('FACE', 'Face', 'EYE', 'Eye', 'Brow', 'MOUTH', 'Mouth', 'HAIR', 'Hair'))
+        # flat toon: hard light/shadow edge, shadows only a touch darker and warmer than the lit colour, no rim glow
+        try:
+            ext.shading_toony_factor = 0.95; ext.shading_shift_factor = -0.25
+            bc = mt.pbr_metallic_roughness.base_color_factor
+            ext.shade_color_factor = (bc[0] * 0.86, bc[1] * 0.8, bc[2] * 0.82)
+            ext.rim_lighting_mix_factor = 0.0; ext.parametric_rim_color_factor = (0, 0, 0)
+            ext.gi_equalization_factor = 0.95
+        except Exception as ex: print('toon', m.name, ex)
+        if 'Body_00_SKIN' in m.name:           # keep skin from blowing out to white under the brighter look
+            bc = mt.pbr_metallic_roughness.base_color_factor; mt.pbr_metallic_roughness.base_color_factor = (bc[0] * 0.74, bc[1] * 0.6, bc[2] * 0.54, 1.0)
+            ext.shade_color_factor = (bc[0] * 0.74 * 0.86, bc[1] * 0.6 * 0.74, bc[2] * 0.54 * 0.74)
+        if face_like: continue
+        im = mt.pbr_metallic_roughness.base_color_texture.index.source
+        if im is None or max(im.size) < 256: continue
+        if im.name not in pdone:
+            w, h = im.size; px = np.array(im.pixels[:], np.float32).reshape(h, w, 4)
+            sw, sh = w // PIX, h // PIX
+            small = px[:sh * PIX, :sw * PIX].reshape(sh, PIX, sw, PIX, 4)
+            a = small[..., 3:4]; col = (small[..., :3] * a).sum((1, 3)) / np.maximum(a.sum((1, 3)), 1e-6); al = a.mean((1, 3))
+            al = np.where(al > 0.5, 1.0, 0.0)                                  # crisp cut-out edges, like pixel art
+            pix = np.concatenate([col, al], -1)
+            big = np.repeat(np.repeat(pix, PIX, 0), PIX, 1)
+            nb_ = bpy.data.images.new(im.name + '_pix', sw * PIX, sh * PIX, alpha=True); nb_.pixels.foreach_set(big.astype(np.float32).ravel()); nb_.pack()
+            try: nb_.colorspace_settings.name = im.colorspace_settings.name
+            except Exception: pass
+            pdone[im.name] = nb_
+        mt.pbr_metallic_roughness.base_color_texture.index.source = pdone[im.name]
+        try: ext.shade_multiply_texture.index.source = pdone[im.name]      # shadow side = same pixel texture, a touch darker
+        except Exception as ex: print('shade tex', ex)
+    print('pixelated', len(pdone))
 # ---------------- render settings: Eevee with ray tracing ----------------
 sc.render.engine = 'BLENDER_EEVEE' if 'BLENDER_EEVEE' in [e.identifier for e in bpy.types.RenderSettings.bl_rna.properties['engine'].enum_items] else 'BLENDER_EEVEE_NEXT'
 ee = sc.eevee
@@ -335,6 +435,12 @@ for k, v in dict(use_raytracing=True, ray_tracing_method='SCREEN', use_shadows=T
 try: ee.ray_tracing_options.resolution_scale = '1'
 except Exception: pass
 sc.view_settings.view_transform = 'Standard'; sc.view_settings.look = 'None'; sc.view_settings.exposure = -0.2
+if STYLE == 'mika':
+    sc.view_settings.exposure = 0.0
+    try: sc.view_settings.look = 'Medium High Contrast'
+    except Exception as ex: print('look', ex)
+    sun_d.energy = 2.1; bgn.inputs[1].default_value = 0.7
+    for fc_ in (wfc.values() if isinstance(wfc, dict) else []): pass
 sc.render.resolution_x, sc.render.resolution_y = 1080, 1920; sc.render.resolution_percentage = 100
 sc.render.fps = FPS; sc.frame_start = 1; sc.frame_end = N
 sc.render.film_transparent = False
