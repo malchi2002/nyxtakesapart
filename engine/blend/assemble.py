@@ -1,0 +1,284 @@
+"""Build the Blender (Eevee) version of the episode from the three.js bake.
+usage: python3 assemble.py BAKE_DIR VRM OUT_BLEND [render_test_frames...]"""
+import sys, json, math, os, time
+sys.path.insert(0, '/home/claude/blend')
+from common import setup
+import bpy, numpy as np
+from mathutils import Matrix, Vector, Quaternion
+from bpy_extras import anim_utils
+
+BAKE, VRM, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
+TESTS = [int(x) for x in sys.argv[4:]]
+t0 = time.time()
+rest = json.load(open(f'{BAKE}/rest.json')); meta = json.load(open(f'{BAKE}/meta.json'))
+frames = [json.loads(l) for l in open(f'{BAKE}/frames.jsonl')]
+N = len(frames); FPS = meta['fps']
+print('frames', N)
+
+setup()
+sc = bpy.context.scene
+bpy.ops.import_scene.vrm(filepath=VRM)
+arm = [o for o in bpy.data.objects if o.type == 'ARMATURE'][0]
+vrm_objs = [o for o in bpy.data.objects]
+bpy.ops.import_scene.gltf(filepath=f'{BAKE}/sets.glb')
+set_objs = [o for o in bpy.data.objects if o not in vrm_objs]
+print('imported', len(vrm_objs), len(set_objs), round(time.time() - t0, 1))
+
+C = Matrix(((1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
+Ci = C.inverted()
+def M3(e): return Matrix(((e[0], e[4], e[8], e[12]), (e[1], e[5], e[9], e[13]), (e[2], e[6], e[10], e[14]), (e[3], e[7], e[11], e[15])))
+
+def fcurves(idb):
+    ad = idb.animation_data or idb.animation_data_create()
+    if ad.action is None: ad.action = bpy.data.actions.new(idb.name + '_bake')
+    if ad.action_slot is None:
+        ad.action_slot = ad.action.slots.new(id_type=idb.id_type, name=idb.name)
+    return anim_utils.action_ensure_channelbag_for_slot(ad.action, ad.action_slot).fcurves
+def put(fcs, path, idx, frames_, values):
+    fc = fcs.find(path, index=idx) or fcs.new(path, index=idx)
+    k = len(frames_); fc.keyframe_points.add(k)
+    co = np.empty(k * 2, np.float32); co[0::2] = frames_; co[1::2] = values
+    fc.keyframe_points.foreach_set('co', co); fc.keyframe_points.foreach_set('interpolation', np.zeros(k, np.int32)); fc.update()
+
+# ---------------- character bones ----------------
+names = rest['rest'][0::2]; RW = [M3(e) for e in rest['rest'][1::2]]
+pb = arm.pose.bones; bones = arm.data.bones; AW = arm.matrix_world.copy(); AWi = AW.inverted()
+idx = {n: i for i, n in enumerate(names) if n in bones}
+# calibrate: is Blender's rest = C*glTF rest, or turned 180 degrees about Z?
+probe = [n for n in idx if 'Hand' in n or 'Head' in n][:4]
+best = None
+for A in (Matrix.Identity(4), Matrix.Rotation(math.pi, 4, 'Z')):
+    err = sum(((A @ C @ RW[idx[n]]).translation - (AW @ bones[n].matrix_local).translation).length for n in probe)
+    if best is None or err < best[0]: best = (err, A)
+A = best[1]; print('calibration err', round(best[0], 4), 'rotated' if A != Matrix.Identity(4) else 'identity')
+K = {n: (A @ C @ RW[i]).inverted() @ (AW @ bones[n].matrix_local) for n, i in idx.items()}
+def depth(b):
+    d = 0
+    while b.parent: d += 1; b = b.parent
+    return d
+order = [b.name for b in sorted(bones, key=depth) if b.name in idx]
+cache_pose = {}
+# skip bones not in the bake (keep rest)
+BW = np.array([f['bones'] for f in frames], np.float64).reshape(N, len(names), 16)
+fcs = fcurves(arm)
+fr_axis = np.arange(1, N + 1, dtype=np.float32)
+for n in order:
+    pbn = pb[n]; pbn.rotation_mode = 'QUATERNION'
+    b = bones[n]; par = b.parent
+    L = np.zeros((N, 3)); Q = np.zeros((N, 4)); S = np.zeros((N, 3))
+    poses = {}
+    prevq = None
+    for f in range(N):
+        W = M3(BW[f, idx[n]]); P = AWi @ (C @ W @ K[n])
+        if par is not None and par.name in idx:
+            PP = cache_pose[par.name][f]
+            basis = (PP @ par.matrix_local.inverted() @ b.matrix_local).inverted() @ P
+        else:
+            basis = b.matrix_local.inverted() @ P
+        l, q, s = basis.decompose()
+        if prevq is not None and q.dot(prevq) < 0: q.negate()
+        prevq = q; L[f] = l; Q[f] = q; S[f] = s; poses[f] = P
+    cache_pose[n] = poses
+    bp = f'pose.bones["{n}"]'
+    for i in range(3): put(fcs, bp + '.location', i, fr_axis, L[:, i])
+    for i in range(4): put(fcs, bp + '.rotation_quaternion', i, fr_axis, Q[:, i])
+    for i in range(3): put(fcs, bp + '.scale', i, fr_axis, S[:, i])
+print('bones keyed', len(order), round(time.time() - t0, 1))
+
+# ---------------- face morphs ----------------
+for mi, info in enumerate(rest['morph']):
+    want = info['dict']
+    for ob in vrm_objs:
+        if ob.type != 'MESH' or not ob.data.shape_keys: continue
+        kb = ob.data.shape_keys.key_blocks
+        hits = [k for k in want if k in kb]
+        if len(hits) < max(1, len(want) // 2): continue
+        kfc = fcurves(ob.data.shape_keys)
+        for kname, ki in want.items():
+            if kname not in kb: continue
+            vals = np.array([fr['morph'][mi][ki] if mi < len(fr['morph']) else 0 for fr in frames], np.float32)
+            if vals.max() < 1e-3: continue
+            put(kfc, f'key_blocks["{kname}"].value', 0, fr_axis, vals)
+        print('morph', ob.name, len(hits))
+
+# host visibility
+host = np.array([fr['host'] for fr in frames], np.float32)
+for ob in vrm_objs:
+    if ob.type in ('MESH', 'ARMATURE'):
+        f2 = fcurves(ob); put(f2, 'hide_render', 0, fr_axis, 1 - host); put(f2, 'hide_viewport', 0, fr_axis, 1 - host)
+
+# ---------------- set objects: flatten, then key the ones that move/blink ----------------
+byname = {o.name: o for o in set_objs}
+for o in set_objs:
+    mw = o.matrix_world.copy(); o.parent = None; o.matrix_world = mw
+tracks = {}
+for f, fr in enumerate(frames):
+    for nm, rec in fr['ob'].items(): tracks.setdefault(nm, []).append((f, rec))
+moving = 0
+for nm, seq in tracks.items():
+    o = byname.get(nm)
+    if o is None: continue
+    first = seq[0][1]
+    mats = [C @ M3(r[:16]) @ Ci for _, r in seq]
+    o.rotation_mode = 'QUATERNION'
+    o.matrix_world = mats[0]
+    vis = [r[16] for _, r in seq]
+    fs = np.array([f + 1 for f, _ in seq], np.float32)
+    f2 = fcurves(o)
+    if len(seq) > 1:
+        moving += 1
+        L = np.array([m.decompose()[0] for m in mats]); Qs = []; pq = None
+        for m in mats:
+            q = m.decompose()[1]
+            if pq is not None and q.dot(pq) < 0: q.negate()
+            pq = q; Qs.append(q)
+        Qs = np.array(Qs); S = np.array([m.decompose()[2] for m in mats])
+        for i in range(3): put(f2, 'location', i, fs, L[:, i])
+        for i in range(4): put(f2, 'rotation_quaternion', i, fs, Qs[:, i])
+        for i in range(3): put(f2, 'scale', i, fs, S[:, i])
+    hv = 1 - np.array(vis, np.float32)
+    if hv.any() or len(seq) > 1:
+        put(f2, 'hide_render', 0, fs, hv); put(f2, 'hide_viewport', 0, fs, hv)
+    if o.type == 'LIGHT':
+        put(fcurves(o.data), 'energy', 0, fs, np.array([r[17] for _, r in seq], np.float32) * 25)
+print('objects keyed', moving, round(time.time() - t0, 1))
+
+# ---------------- dynamic materials ----------------
+mtracks = {}
+for f, fr in enumerate(frames):
+    for nm, rec in fr['mt'].items(): mtracks.setdefault(nm, []).append((f, rec))
+for nm, seq in mtracks.items():
+    if len(seq) < 2: continue
+    mat = bpy.data.materials.get(nm)
+    if not mat or not mat.node_tree: continue
+    fs = np.array([f + 1 for f, _ in seq], np.float32); mfc = fcurves(mat.node_tree)
+    for node in mat.node_tree.nodes:
+        for inp in node.inputs:
+            if inp.is_linked: continue
+            if inp.name in ('Base Color', 'Color', 'Emission Color') and hasattr(inp, 'default_value') and len(inp.default_value) == 4:
+                src = 3 if inp.name == 'Emission Color' and node.type == 'BSDF_PRINCIPLED' else 0
+                for c in range(3):
+                    v = np.array([r[src + c] for _, r in seq], np.float32)
+                    v = np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4) if False else v   # three colors are already linear
+                    put(mfc, f'nodes["{node.name}"].inputs[{inp.identifier!r}].default_value'.replace("'", '"') if False else f'nodes["{node.name}"].inputs[{list(node.inputs).index(inp)}].default_value', c, fs, v)
+            if inp.name == 'Alpha':
+                put(mfc, f'nodes["{node.name}"].inputs[{list(node.inputs).index(inp)}].default_value', 0, fs, np.array([r[6] for _, r in seq], np.float32))
+print('materials keyed', round(time.time() - t0, 1))
+
+# ---------------- camera ----------------
+cam_data = bpy.data.cameras.new('Cam'); cam = bpy.data.objects.new('Cam', cam_data); sc.collection.objects.link(cam); sc.camera = cam
+cam_data.sensor_fit = 'VERTICAL'; cam_data.clip_start = 0.02; cam_data.clip_end = 200
+cfc = fcurves(cam); dfc = fcurves(cam_data); cam.rotation_mode = 'QUATERNION'
+CL, CQ, FV = [], [], []; pq = None
+for fr in frames:
+    m = C @ M3(fr['cam']); l, q, _ = m.decompose()
+    if pq is not None and q.dot(pq) < 0: q.negate()
+    pq = q; CL.append(l); CQ.append(q); FV.append(math.radians(fr['fov']))
+CL = np.array(CL); CQ = np.array(CQ)
+for i in range(3): put(cfc, 'location', i, fr_axis, CL[:, i])
+for i in range(4): put(cfc, 'rotation_quaternion', i, fr_axis, CQ[:, i])
+cam_data.sensor_height = 24.0
+put(dfc, 'lens', 0, fr_axis, np.array([12.0 / math.tan(v / 2) for v in FV], np.float32))
+
+# ---------------- light: sun follows each set + sky world ----------------
+sun_d = bpy.data.lights.new('Sun', 'SUN'); sun_d.energy = 3.2; sun_d.angle = math.radians(3.5); sun_d.color = (1.0, 0.95, 0.88)
+sun = bpy.data.objects.new('Sun', sun_d); sc.collection.objects.link(sun); sun.rotation_mode = 'QUATERNION'
+SQ = []; pq = None
+for fr in frames:
+    k = fr['key']; p = C @ Vector(k[:3]); tgt = C @ Vector(k[3:]); d = (tgt - p).normalized()
+    q = d.to_track_quat('-Z', 'Y')
+    if pq is not None and q.dot(pq) < 0: q.negate()
+    pq = q; SQ.append(q)
+SQ = np.array(SQ); sfc = fcurves(sun)
+for i in range(4): put(sfc, 'rotation_quaternion', i, fr_axis, SQ[:, i])
+world = bpy.data.worlds.new('World'); sc.world = world; world.use_nodes = True
+bgn = world.node_tree.nodes['Background']; bgn.inputs[1].default_value = 0.9
+wfc = fcurves(world.node_tree)
+bg = np.array([fr['bg'] or [0.6, 0.75, 0.9] for fr in frames], np.float32)
+for c in range(3): put(wfc, 'nodes["Background"].inputs[0].default_value', c, fr_axis, bg[:, c])
+
+# delete shirt faces whose texture is fully cut away (sleeves/neck): Eevee's alpha dither leaves lace there
+import bmesh
+for o in vrm_objs:
+    if o.type != 'MESH': continue
+    idxs = [i for i, m in enumerate(o.data.materials) if m and 'Onepiece_00_CLOTH_01' in m.name and not m.name.startswith('MToon')]
+    if not idxs: continue
+    img = None
+    for m in [o.data.materials[i] for i in idxs]:
+        img = m.vrm_addon_extension.mtoon1.pbr_metallic_roughness.base_color_texture.index.source or img
+    if img is None: continue
+    W, H = img.size; px = np.array(img.pixels[:], np.float32).reshape(H, W, 4)
+    bm = bmesh.new(); bm.from_mesh(o.data); uvl = bm.loops.layers.uv.active; kill = []
+    for f in bm.faces:
+        if f.material_index not in idxs: continue
+        al = [px[min(H - 1, int((l[uvl].uv.y % 1) * H)), min(W - 1, int((l[uvl].uv.x % 1) * W)), 3] for l in f.loops]
+        if max(al) < 0.5: kill.append(f)
+    bmesh.ops.delete(bm, geom=kill, context='FACES'); bm.to_mesh(o.data); bm.free(); print('cut faces', o.name, len(kill))
+# body skin is solid everywhere (its texture has holes under the clothes; three.js used a flat tone too)
+for m in bpy.data.materials:
+    if 'Body_00_SKIN' in m.name and not m.name.startswith('MToon Outline'):
+        try:
+            mt = m.vrm_addon_extension.mtoon1; mt.alpha_mode = 'OPAQUE'
+            fimg = None
+            for fm in bpy.data.materials:
+                if 'Face_00_SKIN' in fm.name and not fm.name.startswith('MToon'): fimg = fm.vrm_addon_extension.mtoon1.pbr_metallic_roughness.base_color_texture.index.source
+            fa = np.array(fimg.pixels[:], np.float32).reshape(-1, 4)
+            sel = (fa[:, 3] > 0.98) & (fa[:, 0] > 0.78) & (fa[:, 0] >= fa[:, 1]) & (fa[:, 1] >= fa[:, 2]) & (fa[:, 0] - fa[:, 2] < 0.28)
+            sk = np.median(fa[sel][:, :3], 0)          # Blender image pixels are linear-ish for sRGB images? convert below
+            lin = [((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92 for c in sk]
+            mt.pbr_metallic_roughness.base_color_texture.index.source = None
+            mt.pbr_metallic_roughness.base_color_factor = (*lin, 1.0)
+            ext = mt.extensions.vrmc_materials_mtoon; ext.shade_multiply_texture.index.source = None
+            ext.shade_color_factor = tuple(c * 0.86 for c in lin)
+            print('skin tone', sk)
+        except Exception as ex: print('skin', ex)
+# no outline shell on the cut-away shirt / flap (it renders as black flaps where the alpha cut is)
+for m in bpy.data.materials:
+    if any(k in m.name for k in ('Onepiece', 'BibFlap')) and not m.name.startswith('MToon Outline'):
+        if 'Onepiece' in m.name:
+            try: m.vrm_addon_extension.mtoon1.double_sided = False
+            except Exception as ex: print('ds', ex)
+            m.use_backface_culling = True
+        try: m.vrm_addon_extension.mtoon1.extensions.vrmc_materials_mtoon.outline_width_mode = 'none'
+        except Exception as ex: print('outline', m.name, ex)
+for o in vrm_objs:
+    for md in list(getattr(o, 'modifiers', [])):
+        if md.type == 'NODES' and md.node_group and 'Outline' in md.node_group.name:
+            mats_here = [m.name for m in o.data.materials if m]
+            pass
+# ---------------- render settings: Eevee with ray tracing ----------------
+sc.render.engine = 'BLENDER_EEVEE' if 'BLENDER_EEVEE' in [e.identifier for e in bpy.types.RenderSettings.bl_rna.properties['engine'].enum_items] else 'BLENDER_EEVEE_NEXT'
+ee = sc.eevee
+for k, v in dict(use_raytracing=True, ray_tracing_method='SCREEN', use_shadows=True, shadow_ray_count=3, shadow_step_count=8, use_fast_gi=True,
+                 fast_gi_method='GLOBAL_ILLUMINATION', taa_render_samples=32, shadow_resolution_scale=1.0, use_shadow_jitter_viewport=True).items():
+    try: setattr(ee, k, v)
+    except Exception as ex: print('eevee', k, ex)
+try: ee.ray_tracing_options.resolution_scale = '1'
+except Exception: pass
+sc.view_settings.view_transform = 'Standard'; sc.view_settings.look = 'None'
+try: sc.view_settings.look = 'Medium High Contrast'
+except Exception: pass
+sc.render.resolution_x, sc.render.resolution_y = 1080, 1920; sc.render.resolution_percentage = 100
+sc.render.fps = FPS; sc.frame_start = 1; sc.frame_end = N
+sc.render.film_transparent = False
+for o in set_objs + vrm_objs:
+    if o.type == 'MESH':
+        for m in o.data.materials:
+            if m and hasattr(m, 'surface_render_method'): pass
+# output: H.264 MP4 next to the .blend
+sc.render.image_settings.media_type = 'VIDEO' if hasattr(sc.render.image_settings, 'media_type') else None
+try:
+    sc.render.image_settings.file_format = 'FFMPEG'; sc.render.ffmpeg.format = 'MPEG4'; sc.render.ffmpeg.codec = 'H264'
+    sc.render.ffmpeg.constant_rate_factor = 'HIGH'; sc.render.ffmpeg.ffmpeg_preset = 'GOOD'
+except Exception as ex: print('ffmpeg', ex)
+sc.render.filepath = '//Nyx_microwave_blender_'
+bpy.ops.file.pack_all()
+bpy.ops.wm.save_as_mainfile(filepath=OUT, compress=True)
+print('saved', OUT, round(time.time() - t0, 1))
+
+if TESTS:
+    sc.render.image_settings.media_type = 'IMAGE' if hasattr(sc.render.image_settings, 'media_type') else None
+    sc.render.image_settings.file_format = 'PNG'; sc.render.resolution_percentage = 30
+    for f in TESTS:
+        sc.frame_set(f); sc.render.filepath = f'/home/claude/blend/test_{f:04d}.png'
+        t1 = time.time(); bpy.ops.render.render(write_still=True); print('test frame', f, round(time.time() - t1, 1))
