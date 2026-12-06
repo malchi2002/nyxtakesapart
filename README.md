@@ -16,3 +16,5 @@
 ## Render an episode
 1. Open `blender/<episode>.blend` in Blender 5.x
 2. Render > Render Animation (Ctrl+F12). The MP4 is written next to the .blend.
+
+Note: the episode .blend (~100 MB) is over GitHub's file limit, so it lives in the vroid stuff folder on the PC; rebuild it with engine/scripts/bake_ep.py + engine/blend/assemble.py.
