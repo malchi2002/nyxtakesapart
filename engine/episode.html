@@ -252,7 +252,7 @@ async function loadVRM(url, name) {
   // Physics tuning: loose, bouncy hair; subtle chest follow-through.
   vrm.springBoneManager?.joints.forEach(j => {
     const n = j.bone.name || '';
-    if (/Bust/i.test(n)) { j.settings.stiffness = 0.16; j.settings.dragForce = 0.09; j.settings.gravityPower = 0.12; if (window.__armGroup && !j.colliderGroups.includes(window.__armGroup)) j.colliderGroups.push(window.__armGroup); }   // noticeable, still natural
+    if (/Bust/i.test(n)) { const B = window.__bust || { k: 0.16, d: 0.09, g: 0.12 }; j.settings.stiffness = B.k; j.settings.dragForce = B.d; j.settings.gravityPower = B.g; if (window.__armGroup && !j.colliderGroups.includes(window.__armGroup)) j.colliderGroups.push(window.__armGroup); }   // noticeable, still natural
     else if (/Hair/i.test(n)) {
       // Realistic hair: firm at the roots, loose at the tips, real weight, air drag so it settles instead of floating.
       let depth = 0, b = j.bone; while (b && /Hair/i.test(b.name || '')) { depth++; b = b.parent; }
@@ -1800,6 +1800,12 @@ function mkApplyPose(w, l, qYaw) {
     setWorldQ(sd + 'Foot', fq);
   }
 }
+function bustSoftLimit(cap = (window.__bust?.cap ?? 20) / 57.3) {   // soft ceiling on chest sway so a hard shove never flings it unnaturally
+  vrm.springBoneManager?.joints.forEach(j => { if (!/Bust/i.test(j.bone.name)) return;
+    const r = j.bone.userData.bRest || (j.bone.userData.bRest = j.bone.quaternion.clone()); const a = j.bone.quaternion.angleTo(r);
+    if (a > 1e-4) { const a2 = cap * Math.tanh(a / cap); j.bone.quaternion.copy(r.clone().slerp(j.bone.quaternion, a2 / a)); } });
+}
+const MK_BONES = ['hips','spine','chest','upperChest','neck','head','leftShoulder','rightShoulder','leftUpperArm','rightUpperArm','leftLowerArm','rightLowerArm','leftHand','rightHand','leftUpperLeg','rightUpperLeg','leftLowerLeg','rightLowerLeg','leftFoot','rightFoot'];
 function mkStep(t, dt) {
   if (!MK.data || MK.t0 === null) return;
   const f = Math.min(MK.data.n - 1, Math.max(0, Math.round((t - MK.t0) * 30))), fr = MK.data.frames[f];
@@ -1810,8 +1816,16 @@ function mkStep(t, dt) {
     key.position.set(set.position.x + sun[0], sun[1], sun[2]); key.target.position.set(set.position.x, 0.6, 0); key.target.updateMatrixWorld(); }
   const base = set === SETS.K ? new THREE.Vector3(set.position.x + 0, 0, -0.55) : new THREE.Vector3(set.position.x, 0, 0);
   vrm.scene.position.copy(base); vrm.scene.rotation.set(0, 0, 0); vrm.scene.updateMatrixWorld(true);
+  const cut = MK.lastShot !== fr.s; MK.lastShot = fr.s;
+  const prevQ = {}; for (const n of MK_BONES) { const b = nb(n); if (b) prevQ[n] = b.quaternion.clone(); }
   if (fr.w) { mkApplyPose(fr.w, fr.l, new THREE.Quaternion()); MK.lastW = fr.w; MK.lastL = fr.l; }
   else if (MK.lastW) mkApplyPose(MK.lastW, MK.lastL, new THREE.Quaternion());
+  if (cut) { vrm.scene.updateMatrixWorld(true); vrm.springBoneManager?.reset(); MK.settle = 6; }   // camera cut / set jump: restart physics so the jump doesn't fling hair and chest
+  if (!cut) {   // ease toward the tracked pose: removes tracker buzz, adds a touch of human follow-through (limbs lag the torso slightly)
+    for (const n of MK_BONES) { const b = nb(n); if (!b || !prevQ[n]) continue;
+      const rate = /Hand|LowerArm|Foot|head/.test(n) ? 14 : /UpperArm|LowerLeg|neck/.test(n) ? 18 : 24;
+      b.quaternion.copy(prevQ[n].slerp(b.quaternion, 1 - Math.exp(-dt * rate))); }
+  }
   // keep her feet (or knees, when kneeling) on the floor
   vrm.scene.updateMatrixWorld(true);
   let low = Infinity; for (const n of ['leftFoot', 'rightFoot', 'leftToes', 'rightToes', 'leftLowerLeg', 'rightLowerLeg']) { const b = nb(n); if (b) low = Math.min(low, b.getWorldPosition(new THREE.Vector3()).y - (/LowerLeg/.test(n) ? 0.05 : 0.02)); }
@@ -1862,7 +1876,7 @@ function step(dt, settling = false) {
   clothes.children.forEach((c, i) => { c.position.y = Math.sin(t * 2.1 + i) * 0.03 - (drumState.speed > 5 ? -0.02 : 0.04); });
   stepCut(dt);
   if (!vrm) return;
-  if (MK.on) { if (!vrm) return; if (!settling) mkStep(t, dt); updateFace(t, dt); { const n = Math.max(1, Math.ceil(dt * 240)); for (let i = 0; i < n; i++) vrm.update(dt / n); } return; }
+  if (MK.on) { if (!vrm) return; if (!settling) mkStep(t, dt); updateFace(t, dt); { const n = Math.max(1, Math.ceil(dt * 240)); for (let i = 0; i < n; i++) vrm.update(dt / n); } bustSoftLimit(); return; }
   if (EP.on) { stepEpisode(t, dt); if (!settling) runEpisode(t); } else if (!settling) runTimeline(t);
   animateBody(t, dt);
   vrm.scene.updateMatrixWorld(true);
@@ -1934,6 +1948,7 @@ if (!RENDER) renderer.setAnimationLoop(() => { const d = Math.min(clock.getDelta
 
 // Deterministic hooks for frame-by-frame video export.
 window.studio = {
+  bustDev: () => { let m = 0; vrm.springBoneManager.joints.forEach(j => { if (/Bust1/i.test(j.bone.name)) { const r = j.bone.userData.bRest || (j.bone.userData.bRest = j.bone.quaternion.clone()); m = Math.max(m, j.bone.quaternion.angleTo(r) * 57.3); } }); return m; },
   mkOcc: () => ({ hid: EP.set ? EP.set.children.filter(c => c.userData.mkHid).length : -1, set: EP.set === SETS.Y ? "Y" : "K", cam: camera.position.toArray(), n: EP.set?.children.length }),
   load: async (url) => loadVRM(url, 'model'),
   play: () => { playT0 = simT; lastBeat = -1; },
