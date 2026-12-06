@@ -251,7 +251,7 @@ async function loadVRM(url, name) {
   // Physics tuning: loose, bouncy hair; subtle chest follow-through.
   vrm.springBoneManager?.joints.forEach(j => {
     const n = j.bone.name || '';
-    if (/Bust/i.test(n)) { j.settings.stiffness = 0.32; j.settings.dragForce = 0.16; j.settings.gravityPower = 0.1; }   // noticeable, still natural
+    if (/Bust/i.test(n)) { j.settings.stiffness = 0.16; j.settings.dragForce = 0.09; j.settings.gravityPower = 0.12; }   // noticeable, still natural
     else if (/Hair/i.test(n)) {
       // Realistic hair: firm at the roots, loose at the tips, real weight, air drag so it settles instead of floating.
       let depth = 0, b = j.bone; while (b && /Hair/i.test(b.name || '')) { depth++; b = b.parent; }
@@ -286,6 +286,7 @@ async function loadVRM(url, name) {
     vrm.scene.updateMatrixWorld(true); rig.left = seg('left'); rig.right = seg('right');
     { const rp = n => raw(n).getWorldPosition(new THREE.Vector3()); EP.legLen = rp('leftUpperLeg').distanceTo(rp('leftLowerLeg')) + rp('leftLowerLeg').distanceTo(rp('leftFoot')); }
     buildProps();
+    measureBody();
     console.log('NYX_HEIGHT', (bb.max.y - bb.min.y).toFixed(3), '->', EP.height.toFixed(3));
     placeHost(SETS.K, MW[0]); setGesture('right', 'side', 0, 0.01); setGesture('left', 'side', 0, 0.01); }
   vrm.springBoneManager?.reset?.();
@@ -336,9 +337,47 @@ const BODY_PARTS = [
   { a: 'leftUpperLeg', b: 'leftLowerLeg', y0: -0.03, y1: 0.05, rx: 0.075, rz: 0.075 },
   { a: 'rightUpperLeg', b: 'rightLowerLeg', y0: -0.03, y1: 0.05, rx: 0.075, rz: 0.075 },
 ];
+let BODY_SLICES = null;
+function measureBody() {
+  const torsoBones = ['hips', 'spine', 'chest', 'upperChest'].map(n => vrm.humanoid.getRawBoneNode(n)).filter(Boolean);
+  const bindPos = new Map(); const bands = [];
+  vrm.scene.traverse(o => { if (!o.isSkinnedMesh || /Hair|Face/i.test(o.name)) return;
+    const sk = o.skeleton; sk.bones.forEach((b, i) => { if (!bindPos.has(b)) bindPos.set(b, new THREE.Vector3().setFromMatrixPosition(sk.boneInverses[i].clone().invert())); });
+    const P = o.geometry.attributes.position, SI = o.geometry.attributes.skinIndex, SW = o.geometry.attributes.skinWeight;
+    for (let i = 0; i < P.count; i++) {
+      let best = 0, bi = 0; for (let k = 0; k < 4; k++) { const w = SW.getComponent(i, k); if (w > best) { best = w; bi = SI.getComponent(i, k); } }
+      const bn = sk.bones[bi]?.name || ''; if (/Arm|Hand|Shoulder|Thumb|Index|Middle|Ring|Little|Head|Neck|Leg|Foot|Toe|Hair|Strap|Flap|Pocket|Clip/i.test(bn)) continue;
+      bands.push([P.getX(i), P.getY(i), P.getZ(i)]);
+    } });
+  const tb = torsoBones.map(b => ({ b, y: bindPos.get(b)?.y ?? b.getWorldPosition(new THREE.Vector3()).y, p: bindPos.get(b) || b.getWorldPosition(new THREE.Vector3()) }));
+  const ys = bands.map(v => v[1]); const y0 = Math.min(...ys), y1 = Math.max(...ys), slices = [];
+  for (let y = y0; y < y1; y += 0.03) {
+    const pts = bands.filter(v => v[1] >= y && v[1] < y + 0.03 && Math.abs(v[0]) < 0.24); if (pts.length < 12) continue;
+    const q = (arr, f) => { const a = arr.slice().sort((m, n) => m - n); return a[Math.floor(f * (a.length - 1))]; };
+    const xs = pts.map(v => v[0]), zs = pts.map(v => v[2]);
+    const owner = tb.filter(t => t.y <= y + 0.015).pop() || tb[0];
+    slices.push({ bone: owner.b, ly: y + 0.015 - owner.p.y, cx: (q(xs, 0.02) + q(xs, 0.98)) / 2, cz: (q(zs, 0.02) + q(zs, 0.98)) / 2 - owner.p.z,
+      rx: (q(xs, 0.98) - q(xs, 0.02)) / 2, rz: (q(zs, 0.98) - q(zs, 0.02)) / 2, ox: owner.p.x });
+  }
+  BODY_SLICES = slices; console.log('body slices', slices.length);
+}
 function bodyPush(p, margin) {      // returns how far (world vector) p must move to sit outside the body, or null
   let best = null;
+  if (BODY_SLICES) {
+    const inv = new THREE.Matrix4(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), wp = new THREE.Vector3(), sc = new THREE.Vector3();
+    for (const sl of BODY_SLICES) {
+      sl.bone.matrixWorld.decompose(wp, q, sc); const s0 = sc.x;
+      const d = p.clone().sub(wp).applyQuaternion(q.clone().invert()).divideScalar(s0);
+      if (Math.abs(d.y - sl.ly) > 0.018) continue;
+      const rx = sl.rx + margin / s0, rz = sl.rz + margin / s0, ex = (d.x - (sl.cx - sl.ox)) / rx, ez = (d.z - sl.cz) / rz, e = Math.hypot(ex, ez);
+      if (e >= 1) continue;
+      const k = e < 1e-4 ? 0 : 1 / e; const nx = e < 1e-4 ? 0 : ex * k * rx, nz = e < 1e-4 ? rz : ez * k * rz;
+      const mv = new THREE.Vector3((sl.cx - sl.ox) + nx - d.x, 0, sl.cz + nz - d.z).multiplyScalar(s0).applyQuaternion(q);
+      if (!best || mv.lengthSq() > best.lengthSq()) best = mv;
+    }
+  }
   for (const bp of BODY_PARTS) {
+    if (BODY_SLICES && !/Leg/.test(bp.a)) continue;
     const raw = n => vrm.humanoid.getRawBoneNode(n), na = raw(bp.a), nb2 = raw(bp.b); if (!na || !nb2) continue;
     const A = na.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, bp.y0, 0)), Bv = nb2.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, bp.y1, 0));
     const q = na.getWorldQuaternion(new THREE.Quaternion()), qi = q.clone().invert();
@@ -357,15 +396,20 @@ function solveArm(side, T, pole, palm, handAxis) {
   // collide the hand + forearm with the body: move the target out, swing the elbow out, re-solve
   if (vrm) {
     T = T.clone(); pole = pole.clone();
-    for (let it = 0; it < 4; it++) {
+    for (let it = 0; it < 6; it++) {
       const m = bodyPush(T, 0.04); if (m) T.add(m);
       const r = solveArmCore(side, T, pole, palm, handAxis, true);
       let hit = false;
-      for (const f of [0.35, 0.6, 0.85]) { const pt = r.E.clone().lerp(r.H, f), mm = bodyPush(pt, 0.035); if (mm) { T.addScaledVector(mm, 1 / f); hit = true; } }
+      for (const f of [0.2, 0.4, 0.6, 0.8, 1.0]) { const pt = r.E.clone().lerp(r.H, f), mm = bodyPush(pt, 0.04); if (mm) { T.addScaledVector(mm, 1.2 / Math.max(0.3, f)); hit = true; } }
+      const S0 = wpos(side + 'UpperArm');
+      for (const f of [0.5, 0.75]) { const pt = S0.clone().lerp(r.E, f), mm = bodyPush(pt, 0.045); if (mm) { pole.addScaledVector(mm.clone().normalize(), 1.2).normalize(); hit = true; } }
       const me = bodyPush(r.E, 0.04); if (me) { pole.addScaledVector(me.clone().normalize(), 1.5).normalize(); hit = true; }
       if (!hit && !m) break;
     }
   }
+  if (vrm && EP.on && vrm.scene.visible) { const r = solveArmCore(side, T, pole, palm, handAxis, true), S0 = wpos(side + 'UpperArm');
+    let bad = 0; for (const f of [0.3, 0.6, 0.9]) { if (bodyPush(r.E.clone().lerp(r.H, f), 0.0)) bad++; if (bodyPush(S0.clone().lerp(r.E, 0.5 + f / 2.2), 0.0)) bad++; }
+    EP.pen = (EP.pen || 0) + (bad ? 1 : 0); EP.penN = (EP.penN || 0) + 1; }
   solveArmCore(side, T, pole, palm, handAxis, false);
 }
 function solveArmCore(side, T, pole, palm, handAxis, probe) {
@@ -1366,7 +1410,7 @@ function buildProps() {
 // ----- whole-body pose state (springs) -----
 const POSE = { squat: 0, hop: -9, turn: 0, lookYaw: 0, lookPitch: 0, lean: 0 };
 const PS = { squat: new Spr(0), turn: new Spr(0), yaw: new Spr(0), pitch: new Spr(0), lean: new Spr(0), sway: 0 };
-function hopNow(h = 0.07) { POSE.hop = simT; POSE.hopH = h * 1.5; EP.events.push({ type: 'hop', t: simT }); }
+function hopNow(h = 0.07) { POSE.hop = simT; POSE.hopH = h * 0.8; EP.events.push({ type: 'hop', t: simT }); }
 function epBodyPose(t, dt) {      // called from animateBody in episode mode (after the base pose)
   const sq = PS.squat.up(POSE.squat, dt, 2.6, 0.75), th = sq * 1.25;
   const lean = PS.lean.up(POSE.lean, dt, 2.4, 0.7);
@@ -1384,6 +1428,23 @@ function epBodyPose(t, dt) {      // called from animateBody in episode mode (af
   const hv = new THREE.Vector3(); for (const sd of ['left', 'right']) if (armSpr[sd]) hv.add(armSpr[sd].pos.v);
   hv.applyQuaternion(vrm.scene.quaternion.clone().invert());
   EP.tv = EP.tv || new VSpr(new THREE.Vector3()); const tv = EP.tv.up(hv.clampLength(0, 3), dt, 1.6, 0.6);
+  { const hipsN = nb('hips'), hq = hipsN.getWorldQuaternion(new THREE.Quaternion()), hp = hipsN.getWorldPosition(new THREE.Vector3());
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(hq); fwd.y = 0; fwd.normalize(); const right = new THREE.Vector3(0, 1, 0).cross(fwd);
+    let twT = 0, leanR = 0;
+    for (const sd of ['left', 'right']) { const sp2 = armSpr[sd]; if (!sp2) continue;
+      const sh = wpos(sd + 'UpperArm'), tgt = sp2.pos.x, d = tgt.clone().sub(sh), reachD = d.length();
+      const v = tgt.clone().sub(hp); v.y = 0; if (v.length() < 0.05) continue;
+      const ang = Math.atan2(v.dot(right), v.dot(fwd));                    // + = toward her left side
+      const sideSign = sd === 'left' ? 1 : -1;
+      const across = Math.max(0, -ang * sideSign);                          // reaching across the body
+      const w = THREE.MathUtils.clamp((reachD - 0.25) / 0.3, 0, 1) + across * 0.8;
+      twT += THREE.MathUtils.clamp(ang, -1.2, 1.2) * 0.38 * w;
+      leanR = Math.max(leanR, THREE.MathUtils.clamp((reachD - 0.42) * 0.9, 0, 0.25) * Math.max(0, -d.y * 2 + 0.3)); }
+    EP.twS = EP.twS || new Spr(0); EP.lnS = EP.lnS || new Spr(0);
+    const tw = EP.twS.up(THREE.MathUtils.clamp(twT, -0.6, 0.6), dt, 1.6, 0.8), ln = EP.lnS.up(leanR, dt, 1.6, 0.8);
+    nb('spine').rotation.y += tw * 0.5; nb('chest') && (nb('chest').rotation.y += tw * 0.45);
+    nb('neck').rotation.y -= tw * 0.45; nb('hips').rotation.y += tw * 0.15;
+    nb('spine').rotation.x += ln * 0.6; nb('chest') && (nb('chest').rotation.x += ln * 0.4); }
   const cp = Math.sin(t * 0.9);                                  // weight shifts from foot to foot
   nb('hips').rotation.z += cp * 0.035 * (1 - sq); nb('hips').rotation.y += cp * 0.04;
   nb('spine').rotation.z += -cp * 0.03 * (1 - sq) - tv.x * 0.05; nb('spine').rotation.x += tv.z * 0.04 + tv.y * -0.02; nb('spine').rotation.y += tv.x * 0.06;
@@ -1392,7 +1453,7 @@ function epBodyPose(t, dt) {      // called from animateBody in episode mode (af
   nb('leftLowerLeg').rotation.x += soft + Math.max(0, cp) * 0.06; nb('rightLowerLeg').rotation.x += soft + Math.max(0, -cp) * 0.06;
   nb('leftUpperLeg').rotation.x -= soft * 0.5 + Math.max(0, cp) * 0.03; nb('rightUpperLeg').rotation.x -= soft * 0.5 + Math.max(0, -cp) * 0.03;
   // springy word-bounce (knees dip and rebound with a little overshoot)
-  { const w = 6.2832 * 3.0, z = 0.22; const n = Math.ceil(dt * 240), h = dt / n;
+  { const w = 6.2832 * 2.4, z = 0.45; const n = Math.ceil(dt * 240), h = dt / n;
     for (let i = 0; i < n; i++) { EP.bobV = (EP.bobV || 0) + (-w * w * (EP.bobX || 0) - 2 * z * w * EP.bobV) * h; EP.bobX = (EP.bobX || 0) + EP.bobV * h; } }
   const bob = THREE.MathUtils.clamp(EP.bobX || 0, -0.04, 0.03);
   nb('leftLowerLeg').rotation.x += -bob * 3; nb('rightLowerLeg').rotation.x += -bob * 3; nb('leftUpperLeg').rotation.x -= -bob * 1.5; nb('rightUpperLeg').rotation.x -= -bob * 1.5;
@@ -1514,8 +1575,7 @@ function runEpisode(t) {
   const words = L.w.split(/\s+/), per = L.d * 0.9 / words.length, wi = Math.min(words.length - 1, Math.floor((lt - L.t) / per));
   const raw = words[wi].replace(/…/g, ''), hi = raw.includes('*');
   if (wi !== EP.word) { EP.word = wi; if (hi) body.nodT = t;
-    if (EP.hostVisible) { EP.bobV = (EP.bobV || 0) - (hi ? 0.9 : 0.45); EP.rollT = (EP.rollT || 0.06) * -1; EP.tiltKick = (hi ? 1 : 0.5);
-      if (hi && Math.random() < 0.55) hopNow(0.035); } } showCap(hi ? `<span class="hi">${raw.replace(/\*/g, '')}</span>` : raw);
+    if (EP.hostVisible) { EP.bobV = (EP.bobV || 0) - (hi ? 0.28 : 0.1); EP.rollT = (EP.rollT || 0.035) * -1; EP.tiltKick = (hi ? 1 : 0.5); } } showCap(hi ? `<span class="hi">${raw.replace(/\*/g, '')}</span>` : raw);
   face.talk = EP.hostVisible && !(L.act && EP.noTalk);
   if (lt > MW_LEN) { EP.t0 = null; showCap(''); }
 }
@@ -1670,8 +1730,8 @@ function step(dt, settling = false) {
     let sp = armSpr[side];
     if (!sp) sp = armSpr[side] = { pos: new VSpr(r.pos), palm: new VSpr(r.palm), axis: new VSpr(r.axis), pole: new VSpr(r.pole), f: r.fingers.map(x => new Spr(x)) };
     const contact = ['edge', 'knee', 'lap'].includes(arms[side].to) && t - arms[side].t0 > arms[side].dur;
-    const pos = sp.pos.up(r.pos, dt, contact ? 7 : EP.on ? 3.4 : 3.4, contact ? 0.9 : EP.on ? 0.3 : 0.42);
-    const palm = sp.palm.up(r.palm, dt, EP.on ? 3.0 : 3.2, EP.on ? 0.38 : 0.5).clone().normalize();
+    const pos = sp.pos.up(r.pos, dt, contact ? 7 : EP.on ? 2.8 : 3.4, contact ? 0.9 : EP.on ? 0.5 : 0.42);
+    const palm = sp.palm.up(r.palm, dt, EP.on ? 2.6 : 3.2, 0.55).clone().normalize();
     const axis = sp.axis.up(r.axis, dt, EP.on ? 2.0 : 3.2, 0.5).clone().normalize();
     const pole = sp.pole.up(r.pole, dt, 2.5, 0.8).clone().normalize();
     solveArm(side, pos, pole, palm, axis);
@@ -1746,6 +1806,7 @@ window.studio = {
   setGesture, setFace,
   epPlay: () => { EP.t0 = simT; EP.line = -1; EP.events.length = 0; },
   epLength: () => MW_LEN,
+  penStats: () => ({ pen: EP.pen || 0, n: EP.penN || 0, slices: BODY_SLICES?.length }),
   setLineTimes: (arr, total) => { arr.forEach(([t, d], i) => { if (MW[i]) { MW[i].t = t; MW[i].d = d; } }); MW_LEN = total; },
   setMouthEnv: (env) => { EP.env = env; },
   bakeInit: () => bkInit(), bakeGLB: () => bkExportGLB(), bakeFrame: () => bkFrame(),
