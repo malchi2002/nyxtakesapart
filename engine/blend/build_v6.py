@@ -276,7 +276,11 @@ rigid('Nyx_Clip', cv, cf, None, brass, 'J_Sec_Clip')
 button('Nyx_ClipButton', cp + cn * 0.0072, cn, 0.0095, 0.0045, 'J_Sec_Clip', button_tex((214, 168, 72), (236, 196, 104), holes=0, dimple=True), 'clipbtn')
 # ---- button-up details: folded collar along the open V + a shirt button ----
 pl = plaid(*np.mgrid[0:128, 0:128][::-1].astype(np.float32) * 1.0)
-col_img = save_tex('brass_tex_collar', (np.dstack([pl, np.ones((128, 128, 1))]) * 255).astype(np.uint8))
+_pl = plaid(*np.mgrid[0:208, 0:208][::-1].astype(np.float32))          # 4 plaid periods: tiles seamlessly
+_blk = _pl.reshape(13, 16, 13, 16, 3).mean((1, 3))                       # 16-px pixel-art blocks (matches the shirt in the render)
+_big = np.repeat(np.repeat(_blk, 32, 0), 32, 1)                          # 416 px -> stays crisp with linear filtering
+col_img = save_tex('brass_tex_collar', (np.dstack([_big, np.ones(_big.shape[:2] + (1,))]) * 255).astype(np.uint8))
+COL_TILE_M = 208 * M_PER_PX                                              # metres covered by one texture tile
 col_mat = clone_mat(mats['N00_010_01_Onepiece_00_CLOTH_01'], 'Nyx_Collar', col_img, False)
 col_bone = dominant_bone(surf(1027., 330., want_tri=True)[2])
 
@@ -315,12 +319,12 @@ def lapel(side, t):                        # t: 0 at the neck, 1 at the bottom o
     p, n = surf(*(P + np.array([side * 3.0, 0])))
     po, no = surf(*(P + np.array([side * (105.0 * (1 - t) ** 0.65 + 4), -24 * (1 - t)])))
     hs = HS * 0.55 * (1 - t) ** 1.3
-    A = p + n * 0.0015; B = p + n * (0.004 + hs * 0.6) + Vector((0, 0, hs * 0.4)); C = p.lerp(po, 0.35) + n * 0.0055 + Vector((0, 0, hs * 0.2)); D = po + no * 0.0045
+    A = p - n * 0.003; B = p + n * (0.004 + hs * 0.6) + Vector((0, 0, hs * 0.4)); C = p.lerp(po, 0.35) + n * 0.0055 + Vector((0, 0, hs * 0.2)); D = po + no * 0.0045
     return A, B, C, D
 def ring(a, w):                            # w: 0 at the front ends, 1 at the back
     d = Vector((math.cos(a), math.sin(a), 0)); up = Vector((0, 0, 1)); r = neck_r(a) + 0.0035
     hs = HS * (0.55 + 0.45 * w); wf = WF * (0.85 + 0.15 * w)
-    A = cen + d * r + up * -0.004; B = cen + d * (r + 0.002) + up * hs; C = cen + d * (r + 0.009) + up * (hs + 0.0015)
+    A = cen + d * (r - 0.002) + up * -0.018; B = cen + d * (r + 0.002) + up * hs; C = cen + d * (r + 0.009) + up * (hs + 0.0015)
     D = cen + d * (r + 0.012 + wf * 0.6) + up * (hs - wf * 0.8)
     return A, B, C, D
 NL, NRG = 12, 26
@@ -332,7 +336,7 @@ for k in range(1, NL + 1): prof.append(lapel(1, k / NL))                       #
 P = np.array([[list(v) for v in pr] for pr in prof])
 from scipy.ndimage import gaussian_filter1d as _g1
 Ps = _g1(P, 1.6, axis=0, mode='nearest'); Ps[:2] = P[:2]; Ps[-2:] = P[-2:]
-prof = [[clear(Vector(q), 0.003 if j else 0.0012) for j, q in enumerate(row)] for row in Ps]
+prof = [[Vector(q) if j == 0 else clear(Vector(q), 0.003) for j, q in enumerate(row)] for row in Ps]
 # solid cross-section: centre line A-B-C-D offset +/- T/2 -> closed 8-gon, swept along the path
 loops, cv, cuv, cf = [], [], [], []
 NPATH = len(prof)
@@ -347,8 +351,11 @@ for i, (A, B, C, D) in enumerate(prof):
     if offs[3].dot(D - (cen + Vector((0, 0, -0.08)))) < 0: offs = [-o for o in offs]
     base = len(cv)
     ring8 = [pts[j] + offs[j] * T / 2 for j in range(4)] + [pts[j] - offs[j] * T / 2 for j in (3, 2, 1, 0)]
-    cv += ring8; u = i / (NPATH - 1) * 6
-    cuv += [(u, v) for v in (0.0, 0.25, 0.45, 1.0, 1.0, 0.45, 0.25, 0.0)]
+    cv += ring8
+    if i == 0: _arc = 0.0
+    else: _arc += (Vector(prof[i][1]) - Vector(prof[i - 1][1])).length
+    u = _arc / COL_TILE_M; segs = [0.0, (B - A).length, (C - B).length, (D - C).length]; cum = np.cumsum(segs) / COL_TILE_M
+    vv = [cum[0], cum[1], cum[2], cum[3]]; cuv += [(u, x) for x in vv + vv[::-1]]
 for i in range(NPATH - 1):
     a, b = 8 * i, 8 * (i + 1)
     for j in range(8): cf.append((a + j, a + (j + 1) % 8, b + (j + 1) % 8, b + j))

@@ -1334,12 +1334,13 @@ const N9 = makeSet('N', 200, '#f1e4c6'); room(N9, creamWall, plankTex);
   for (let i = 0; i < 6; i++) mk(new THREE.BoxGeometry(0.025, 0.018, 0.01), toon(i === 5 ? '#4ad36a' : '#9aa0a6'), 0.2 + (i % 2) * 0.04, 0.24 - Math.floor(i / 2) * 0.035, 0.207, mw);
   const disp = mk(new THREE.PlaneGeometry(0.09, 0.03), glow('#3ad1ff'), 0.22, 0.29, 0.206, mw); disp.castShadow = false;
   const inLight = new THREE.PointLight('#ffd27a', 0, 0.8); inLight.position.set(-0.07, 0.25, 0); mw.add(inLight); N9.userData.inLight = inLight;
-  const glowBox = mk(new THREE.PlaneGeometry(0.35, 0.23), glow('#ffcf6a', { transparent: true, opacity: 0 }), -0.07, 0.17, 0.199, mw); glowBox.castShadow = false; N9.userData.glowBox = glowBox;
+  const glowBox = mk(new THREE.PlaneGeometry(0.35, 0.23), glow('#ffcf6a', { transparent: true, opacity: 0 }), -0.07, 0.17, 0.2005, mw); glowBox.castShadow = false; N9.userData.glowBox = glowBox;
   const tt = new THREE.Group(); tt.position.set(-0.07, 0.03, 0.02); mw.add(tt); N9.userData.tt = tt;
   mk(new THREE.CylinderGeometry(0.12, 0.12, 0.01, 24), toon('#dfe8ee'), 0, 0, 0, tt); mk(new THREE.SphereGeometry(0.05, 10, 8), toon('#e0a050'), 0, 0.03, 0, tt).scale.set(1.3, 0.6, 1);
   const fork = new THREE.Group(); fork.position.set(0.02, 0.06, 0.03); fork.rotation.set(0, 0.6, -0.25); tt.add(fork); fork.visible = false; N9.userData.fork = fork;
   mk(new THREE.BoxGeometry(0.1, 0.006, 0.012), toon('#c9ced4'), 0, 0, 0, fork); for (let i = 0; i < 3; i++) mk(new THREE.BoxGeometry(0.04, 0.004, 0.003), toon('#c9ced4'), 0.065, 0, -0.005 + i * 0.005, fork);
-  const sp = new THREE.InstancedMesh(new THREE.BoxGeometry(0.004, 0.004, 0.03), glow('#fff6a8'), 60); sp.count = 0; mw.add(sp); N9.userData.sparks = sp;
+  const sp = new THREE.InstancedMesh(new THREE.BoxGeometry(0.004, 0.004, 0.03), glow('#fff6a8'), 60); sp.count = 0; mw.add(sp); N9.userData.sparks = sp; sp.visible = false;
+  N9.userData.sparkBits = []; for (let i = 0; i < 28; i++) { const b = mk(new THREE.BoxGeometry(0.006, 0.006, 0.05), glow(i % 3 ? '#fff3a0' : '#a8d8ff'), 0, 0, 0, mw); b.castShadow = false; b.visible = false; N9.userData.sparkBits.push(b); }   // real meshes so the Blender bake gets them
   N9.userData.host = { pos: [0.2, 0.08], yaw: 0.45 }; N9.userData.cam = { pos: [-0.35, 1.3, 2.2], tgt: [0.3, 1.02, -0.25], fov: 46 };
   N9.userData.camIn = { pos: [0.42, 1.2, 1.05], tgt: [0.4, 1.1, -0.5], fov: 40 };
 }
@@ -1529,6 +1530,10 @@ const MW = [
     start: () => { drop('fork'); POSE.turn = 0; POSE.lean = 0; hopNow(0.07); }, R: 'thumbsUp', L: 'hips' },
 ];
 
+// cold open (the hook): the fork-in-the-microwave payoff first, then smash-cut back to the start of the story
+if (new URLSearchParams(location.search).get('hook') !== '0') {
+  const fk = MW.find(l => l.fx === 'fork'); MW.unshift({ ...fk, cold: true, face: 'Shocked', w: "Just… never put a *fork* in it." });
+}
 let tAcc = 0.4;
 for (const l of MW) { const n = l.w.split(/\s+/).length; l.d = Math.max(1.4, n * 0.3 + 0.45); l.t = tAcc; tAcc += l.d; }
 let MW_LEN = tAcc + 1.2;
@@ -1556,18 +1561,21 @@ function setActive(name, line) {
 // ~2 s per shot; mix of medium-close (chest up), medium (thigh up), wide set shots and close inserts of the action;
 // Nyx is often off-centre (a third of the frame) leaving room for what she's dealing with; slow push-ins inside a shot,
 // quick punch-ins on emphasised words; camera level at chest height, angles from straight-on to a 3/4 view.
+const _HK = new URLSearchParams(location.search).get('hook') !== '0' ? 1 : 0;
 const INSERTS = {
-  0: () => food().clone(),
-  1: () => F.userData.flames[0].getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.05, 0)),
-  2: () => F.userData.flames[0].getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.05, 0)),
-  18: () => WP('N', 0.6, 1.08, -0.3),
+  [0 + _HK]: () => food().clone(),
+  [1 + _HK]: () => F.userData.flames[0].getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.05, 0)),
+  [2 + _HK]: () => F.userData.flames[0].getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.05, 0)),
+  [18 + _HK]: () => WP('N', 0.6, 1.08, -0.3),
 };
+const HOOK_SPARK = () => { N9.updateMatrixWorld(true); return N9.userData.fork.getWorldPosition(new THREE.Vector3()); };
 const SHOT_SEQ = ['MCU', 'MED', 'MCU', 'INS', 'MED', 'MCU', 'WIDE'];
 function planShots(li, L, t, newSet) {
-  const set = EP.set, host = EP.hostVisible, n = Math.max(1, Math.min(3, Math.round(L.d / 1.9))), shots = [];
+  const set = EP.set, host = EP.hostVisible, n = L.cold ? 2 : Math.max(1, Math.min(3, Math.round(L.d / 1.9))), shots = [];
   for (let i = 0; i < n; i++) {
     const t0 = t + (L.d * i) / n; let type;
-    if (L.cam) type = 'SET';
+    if (L.cold) type = i === 0 ? 'HOOK' : 'MCU';
+    else if (L.cam) type = 'SET';
     else if (!host) type = i % 2 ? 'DIAG2' : 'DIAG';
     else if (newSet && i === 0) type = 'WIDE';
     else if (INSERTS[li] && n > 1 && i === n - 1) type = 'INS';
@@ -1599,6 +1607,7 @@ function directorCam() {
   const FOV = 35, th = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
   let subj, H;
   if (S.type === 'INS') { subj = INSERTS[EP.line](); H = 0.46; }
+  else if (S.type === 'HOOK') { subj = HOOK_SPARK(); H = 0.5; window.__hk = { subj: subj.toArray(), set: EP.set.name, line: EP.line }; }
   else { const head = nb('head').getWorldPosition(new THREE.Vector3()), hips = nb('hips').getWorldPosition(new THREE.Vector3());
     if (S.type === 'MCU') { subj = head.clone().lerp(hips, 0.22); H = 0.8; } else { subj = head.clone().lerp(hips, 0.5); H = 1.2; } }
   if (dirCam.snap) dirCam.tgt.copy(subj); else dirCam.tgt.lerp(subj, 0.12);
@@ -1608,14 +1617,15 @@ function directorCam() {
   const right = new THREE.Vector3(0, 1, 0).cross(base).normalize().negate();
   const W = H * asp;
   const aim = dirCam.tgt.clone();
-  if (S.type === 'INS') { camera.position.copy(aim).addScaledVector(base, dist * 0.85).add(new THREE.Vector3(0, dist * 0.45, 0)); }
+  if (S.type === 'HOOK') { const dv = new THREE.Vector3(0.25, 0.12, 1).normalize(); aim.y += 0.02; camera.position.copy(aim).addScaledVector(dv, 1.3 / zoom); }
+  else if (S.type === 'INS') { camera.position.copy(aim).addScaledVector(base, dist * 0.85).add(new THREE.Vector3(0, dist * 0.45, 0)); }
   else {
     aim.y += H * 0.02; camera.position.y -= 0;                                  // head sits in the upper third, with headroom
     camera.position.copy(aim).addScaledVector(base, dist).add(new THREE.Vector3(0, -0.06, 0));
     aim.addScaledVector(right, (0.5 - S.u) * W * -1);                           // put her at screen position u
   }
-  camera.fov = FOV; camera.aspect = asp; camera.updateProjectionMatrix(); camera.lookAt(aim);
-  if (S.type !== 'INS') mkHideOccluders(['head', 'chest']);
+  camera.fov = FOV; camera.aspect = asp; camera.updateProjectionMatrix(); camera.lookAt(aim); if (S.type === 'HOOK')
+  if (S.type !== 'INS' && S.type !== 'HOOK') mkHideOccluders(['head', 'chest']);
   return true;
 }
 function epCamera() {
@@ -1705,6 +1715,11 @@ function stepEpisode(t, dt) {
   const mw = N9.userData; const running = fx === 'fork' || (fx === 'ding' && ft < 0.8);
   mw.tt.rotation.y += dt * (running ? 1.4 : 0); mw.inLight.intensity = running ? 1.4 : 0; mw.glowBox.material.opacity = running ? 0.25 : 0;
   mw.fork.visible = fx === 'fork';
+  mw.sparkBits.forEach(b => b.visible = false);
+  if (fx === 'fork') { const tip = mw.fork.getWorldPosition(new THREE.Vector3()); mw.mw.worldToLocal(tip);
+    mw.sparkBits.forEach(b => { if (Math.random() < 0.35) return; b.visible = true; b.position.set(-0.07 + (Math.random() - 0.5) * 0.3, 0.17 + (Math.random() - 0.5) * 0.18, 0.206 + Math.random() * 0.01);   // drawn on the window glass (the oven box is solid)
+      b.rotation.set(Math.PI / 2, 0, Math.random() * 6.28); b.scale.set(1, 1, 0.4 + Math.random() * 1.2); });
+    mw.glowBox.material.opacity = 0.3 + Math.random() * 0.6; mw.glowBox.material.color.set(Math.random() < 0.4 ? '#a8d8ff' : '#ffd27a'); }
   const sp = mw.sparks; sp.count = 0;
   if (fx === 'fork') { const mt = new THREE.Matrix4(), q = new THREE.Quaternion(); const tip = mw.fork.getWorldPosition(new THREE.Vector3()); mw.mw.worldToLocal(tip);
     for (let i = 0; i < 40; i++) { if (Math.random() < 0.45) continue; q.setFromEuler(new THREE.Euler(Math.random() * 3, Math.random() * 3, Math.random() * 3));

@@ -10,6 +10,7 @@ from bpy_extras import anim_utils
 
 BAKE, VRM, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
 TESTS = [int(x) for x in sys.argv[4:]]
+STYLE = os.environ.get('STYLE', 'mika')
 t0 = time.time()
 rest = json.load(open(f'{BAKE}/rest.json')); meta = json.load(open(f'{BAKE}/meta.json'))
 frames = [json.loads(l) for l in open(f'{BAKE}/frames.jsonl')]
@@ -359,7 +360,7 @@ for m in bpy.data.materials:
                 if 'Face_00_SKIN' in fm.name and not fm.name.startswith('MToon'): fimg = fm.vrm_addon_extension.mtoon1.pbr_metallic_roughness.base_color_texture.index.source
             fa = np.array(fimg.pixels[:], np.float32).reshape(-1, 4)
             sel = (fa[:, 3] > 0.98) & (fa[:, 0] > 0.78) & (fa[:, 0] >= fa[:, 1]) & (fa[:, 1] >= fa[:, 2]) & (fa[:, 0] - fa[:, 2] < 0.28)
-            sk = np.median(fa[sel][:, :3], 0)          # Blender image pixels are linear-ish for sRGB images? convert below
+            sk = np.median(fa[sel][:, :3], 0) * (np.array([1.0, 0.95, 0.92]) if STYLE == 'mika' else 1.0)   # warmer, peachier skin          # Blender image pixels are linear-ish for sRGB images? convert below
             lin = [((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92 for c in sk]
             mt.pbr_metallic_roughness.base_color_texture.index.source = None
             mt.pbr_metallic_roughness.base_color_factor = (*lin, 1.0)
@@ -394,7 +395,11 @@ if STYLE == 'mika':
         try: ext.outline_width_mode = 'none'
         except Exception: pass
         if 'SKIN' in m.name: continue          # skin keeps the tuned flat tone (toon edits made it render pure white)
-        face_like = any(k in m.name for k in ('FACE', 'Face', 'EYE', 'Eye', 'Brow', 'MOUTH', 'Mouth', 'HAIR', 'Hair'))
+        if any(k in m.name for k in ('FACE', 'Face', 'EYE', 'Eye', 'Brow', 'MOUTH', 'Mouth')):   # face keeps its own painted shading, just warmer
+            try: mt.pbr_metallic_roughness.base_color_factor = (1.0, 0.94, 0.9, 1.0)
+            except Exception: pass
+            continue
+        face_like = any(k in m.name for k in ('HAIR', 'Hair'))
         # flat toon: hard light/shadow edge, shadows only a touch darker and warmer than the lit colour, no rim glow
         try:
             ext.shading_toony_factor = 0.95; ext.shading_shift_factor = -0.25
@@ -408,6 +413,9 @@ if STYLE == 'mika':
             ext.shade_color_factor = (bc[0] * 0.74 * 0.86, bc[1] * 0.6 * 0.74, bc[2] * 0.54 * 0.74)
         if face_like: continue
         im = mt.pbr_metallic_roughness.base_color_texture.index.source
+        if im is not None and max(im.size) < 256:          # small textures (collar, pocket, buttons): shadow side uses the same texture
+            try: ext.shade_multiply_texture.index.source = im
+            except Exception as ex: print('shade small', ex)
         if im is None or max(im.size) < 256: continue
         if im.name not in pdone:
             w, h = im.size; px = np.array(im.pixels[:], np.float32).reshape(h, w, 4)
