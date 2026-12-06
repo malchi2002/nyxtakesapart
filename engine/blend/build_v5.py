@@ -242,6 +242,26 @@ def disc(name, P, N, r, h, bone):
     vs += [P + N * h * 1.25]
     for k in range(K): a, b = 2 * k, 2 * ((k + 1) % K); fs += [(a, b, b + 1, a + 1), (a + 1, b + 1, len(vs) - 1)]
     return rigid(name, vs, fs, None, brass, bone)
+def button_tex(face, rim, holes=4, dimple=False):
+    S = 64; a = np.zeros((S, S, 4), np.uint8); yy, xx = np.mgrid[0:S, 0:S]; r = np.hypot(xx - 31.5, yy - 31.5)
+    a[..., :3] = face; a[..., 3] = 255
+    a[(r > 22) & (r < 31), :3] = rim; a[(r > 20) & (r < 23), :3] = (np.array(face) * 0.7).astype(np.uint8)   # raised rim + groove
+    hl = (np.hypot(xx - 22, yy - 20) < 6); a[hl, :3] = np.clip(np.array(face) * 1.25, 0, 255).astype(np.uint8)  # shine
+    if holes:
+        for hx, hy in ((24, 24), (39, 24), (24, 39), (39, 39)): a[np.hypot(xx - hx, yy - hy) < 3.6, :3] = (40, 34, 30)
+        a[(np.abs(xx - 31.5) < 1.2) & (yy > 23) & (yy < 40), :3] = (120, 100, 70)   # thread
+    if dimple: a[r < 8, :3] = (np.array(face) * 0.72).astype(np.uint8)
+    return a
+def button(name, P, N, r, h, bone, img_arr, tex_name):
+    t1 = N.orthogonal().normalized(); t2 = N.cross(t1); K = 20; vs = []; uv = []; fs = []
+    for k in range(K):                      # side wall: base ring + top ring (slightly domed top)
+        a = 2 * math.pi * k / K; d = t1 * math.cos(a) + t2 * math.sin(a)
+        vs += [P + d * r, P + d * r * 0.97 + N * h]; uv += [(0.5 + 0.49 * math.cos(a), 0.5 + 0.49 * math.sin(a))] * 2
+    c = len(vs); vs.append(P + N * h * 1.35); uv.append((0.5, 0.5))
+    for k in range(K):
+        a, b = 2 * k, 2 * ((k + 1) % K); fs += [(a, b, b + 1, a + 1), (a + 1, b + 1, c)]
+    m = clone_mat(src, 'Nyx_' + tex_name, save_tex('brass_' + tex_name, img_arr), False)
+    return rigid(name, vs, fs, uv, m, bone)
 for k, (dx, dy) in enumerate([(-0.5, -0.5), (0.5, -0.5)]):       # rivets on the pocket's top corners
     Q = POCKET_C + np.array([dx * PW * 0.92, dy * PH * 0.92]); p, n = surf(*Q); disc(f'Nyx_Rivet{k}', p + n * 0.006, n, 0.0035, 0.003, 'J_Sec_Pocket')
 # overall clip on the strapped side: a chunky buckle plate + button
@@ -253,14 +273,14 @@ for sx in (-1, 1):
         for sz in (0, 1): cv.append(cp + t1 * sx * bw + t2 * sy * bh + cn * (0.003 + sz * bd))
 cf = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 2, 6, 4), (1, 5, 7, 3), (0, 4, 5, 1), (2, 3, 7, 6)]
 rigid('Nyx_Clip', cv, cf, None, brass, 'J_Sec_Clip')
-disc('Nyx_ClipButton', cp + cn * 0.0075, cn, 0.009, 0.004, 'J_Sec_Clip')
+button('Nyx_ClipButton', cp + cn * 0.0072, cn, 0.0095, 0.0045, 'J_Sec_Clip', button_tex((214, 168, 72), (236, 196, 104), holes=0, dimple=True), 'clipbtn')
 # ---- button-up details: folded collar along the open V + a shirt button ----
 pl = plaid(*np.mgrid[0:128, 0:128][::-1].astype(np.float32) * 1.0)
 col_img = save_tex('brass_tex_collar', (np.dstack([pl, np.ones((128, 128, 1))]) * 255).astype(np.uint8))
 col_mat = clone_mat(mats['N00_010_01_Onepiece_00_CLOTH_01'], 'Nyx_Collar', col_img, False)
 col_bone = dominant_bone(surf(1027., 330., want_tri=True)[2])
 for side, top in ((-1, np.array([926., 205.])), (1, np.array([1128., 205.]))):
-    bot = np.array([1027., 446.]); NSg = 14; verts, uvs, faces = [], [], []
+    bot = np.array([1027., 409.]); NSg = 14; verts, uvs, faces = [], [], []
     for k in range(NSg + 1):
         t = k / NSg; P = top + (bot - top) * t
         p, n = surf(*(P + np.array([side * 3.0, 0])))
@@ -273,8 +293,45 @@ for side, top in ((-1, np.array([926., 205.])), (1, np.array([1128., 205.]))):
     f0 = faces[NSg]; nrm = (verts[f0[1]] - verts[f0[0]]).cross(verts[f0[2]] - verts[f0[0]])
     if nrm.dot(surf(*((top + bot) / 2))[1]) < 0: faces = [tuple(reversed(f)) for f in faces]
     rigid(f'Nyx_Collar{"L" if side > 0 else "R"}', verts, faces, uvs, col_mat, col_bone)
+# collar band around the back of the neck, joining the two front collar points
+neckb = arm.data.bones['J_Bip_C_Neck']; NC = arm.matrix_world @ neckb.head_local
+pL = surf(926. - 3, 205.)[0]; pR = surf(1128. + 3, 205.)[0]
+zc = (pL.z + pR.z) / 2 - 0.004; cen = Vector((NC.x, NC.y, zc))
+def ang(p): return math.atan2(p.y - cen.y, p.x - cen.x)
+aL, aR = ang(pL), ang(pR)
+# go the long way round through the back (+Y in Blender is behind her)
+if aR < aL: aR += 2 * math.pi
+mid = (aL + aR) / 2
+if math.sin(mid) < 0: aL, aR = aR, aL + 2 * math.pi
+bodyv = [body.matrix_world @ v.co for v in body.data.vertices if abs((body.matrix_world @ v.co).z - zc) < 0.012]
+def rad_at(a):
+    ds = []
+    for v in bodyv:
+        d = Vector((v.x - cen.x, v.y - cen.y))
+        da = (math.atan2(d.y, d.x) - a + math.pi) % (2 * math.pi) - math.pi
+        if 0.03 < d.length < 0.085 and abs(da) < 0.3: ds.append(d.length)
+    return float(np.median(ds)) if ds else 0.055
+NR = 22; cv, cuv, cf = [], [], []
+rL, rR = (Vector((pL.x - cen.x, pL.y - cen.y))).length, (Vector((pR.x - cen.x, pR.y - cen.y))).length
+for k in range(NR + 1):
+    t = k / NR; a = aL + (aR - aL) * t
+    r_body = rad_at(a); r0 = max(r_body + 0.004, (rL if t < 0.5 else rR) * (1 - abs(t - 0.5) * 2) * 0 + r_body + 0.004)
+    if t < 0.08: r0 = rL + 0.002
+    if t > 0.92: r0 = rR + 0.002
+    d = Vector((math.cos(a), math.sin(a), 0))
+    base = cen + d * r0; top = cen + d * (r0 + 0.003) + Vector((0, 0, 0.02)); out = cen + d * (r0 + 0.014) + Vector((0, 0, 0.002))
+    cv += [base, top, out]; cuv += [(t, 0.0), (t, 0.3), (t, 1.0)]
+for k in range(NR):
+    a = 3 * k; cf += [(a, a + 3, a + 4, a + 1), (a + 1, a + 4, a + 5, a + 2)]
+f0 = cf[NR]; nrm = (cv[f0[1]] - cv[f0[0]]).cross(cv[f0[2]] - cv[f0[0]])
+if nrm.dot(cv[f0[0]] - cen) < 0: cf = [tuple(reversed(x)) for x in cf]
+rigid('Nyx_CollarBack', cv, cf, cuv, col_mat, 'J_Bip_C_UpperChest')
 bp_, bn_ = surf(1027., 455.)
-disc('Nyx_ShirtButton', bp_ + bn_ * 0.004, bn_, 0.0055, 0.0025, col_bone)
+bp2, bn2 = surf(1027., 417.)
+button('Nyx_ShirtButton2', bp2 + bn2 * 0.0025, bn2, 0.0065, 0.0022, col_bone, button_tex((244, 238, 224), (250, 246, 236)), 'shirtbtn2')
+button('Nyx_ShirtButton', bp_ + bn_ * 0.0025, bn_, 0.0065, 0.0022, col_bone, button_tex((244, 238, 224), (250, 246, 236)), 'shirtbtn')
+for k, yb in enumerate((395., 345.)):   # the undone buttons on the open placket edge (one each side of the V looks like a real button-up)
+    pass
 
 # spring bones for the new pieces (collide with every body collider group)
 sb = ext.spring_bone1

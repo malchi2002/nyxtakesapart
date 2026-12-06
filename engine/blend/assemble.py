@@ -31,6 +31,8 @@ def M3(e): return Matrix(((e[0], e[4], e[8], e[12]), (e[1], e[5], e[9], e[13]), 
 def fcurves(idb):
     ad = idb.animation_data or idb.animation_data_create()
     if ad.action is None: ad.action = bpy.data.actions.new(idb.name + '_bake')
+    if not hasattr(anim_utils, 'action_ensure_channelbag_for_slot'):
+        return ad.action.fcurves                      # Blender 4.x
     if ad.action_slot is None:
         ad.action_slot = ad.action.slots.new(id_type=idb.id_type, name=idb.name)
     return anim_utils.action_ensure_channelbag_for_slot(ad.action, ad.action_slot).fcurves
@@ -181,7 +183,7 @@ cam_data.sensor_height = 24.0
 put(dfc, 'lens', 0, fr_axis, np.array([12.0 / math.tan(v / 2) for v in FV], np.float32))
 
 # ---------------- light: sun follows each set + sky world ----------------
-sun_d = bpy.data.lights.new('Sun', 'SUN'); sun_d.energy = 3.2; sun_d.angle = math.radians(3.5); sun_d.color = (1.0, 0.95, 0.88)
+sun_d = bpy.data.lights.new('Sun', 'SUN'); sun_d.energy = 1.9; sun_d.angle = math.radians(3.5); sun_d.color = (1.0, 0.95, 0.88)
 sun = bpy.data.objects.new('Sun', sun_d); sc.collection.objects.link(sun); sun.rotation_mode = 'QUATERNION'
 SQ = []; pq = None
 for fr in frames:
@@ -192,7 +194,7 @@ for fr in frames:
 SQ = np.array(SQ); sfc = fcurves(sun)
 for i in range(4): put(sfc, 'rotation_quaternion', i, fr_axis, SQ[:, i])
 world = bpy.data.worlds.new('World'); sc.world = world; world.use_nodes = True
-bgn = world.node_tree.nodes['Background']; bgn.inputs[1].default_value = 0.9
+bgn = world.node_tree.nodes['Background']; bgn.inputs[1].default_value = 0.5
 wfc = fcurves(world.node_tree)
 bg = np.array([fr['bg'] or [0.6, 0.75, 0.9] for fr in frames], np.float32)
 for c in range(3): put(wfc, 'nodes["Background"].inputs[0].default_value', c, fr_axis, bg[:, c])
@@ -255,9 +257,7 @@ for k, v in dict(use_raytracing=True, ray_tracing_method='SCREEN', use_shadows=T
     except Exception as ex: print('eevee', k, ex)
 try: ee.ray_tracing_options.resolution_scale = '1'
 except Exception: pass
-sc.view_settings.view_transform = 'Standard'; sc.view_settings.look = 'None'
-try: sc.view_settings.look = 'Medium High Contrast'
-except Exception: pass
+sc.view_settings.view_transform = 'Standard'; sc.view_settings.look = 'None'; sc.view_settings.exposure = -0.2
 sc.render.resolution_x, sc.render.resolution_y = 1080, 1920; sc.render.resolution_percentage = 100
 sc.render.fps = FPS; sc.frame_start = 1; sc.frame_end = N
 sc.render.film_transparent = False
@@ -266,18 +266,26 @@ for o in set_objs + vrm_objs:
         for m in o.data.materials:
             if m and hasattr(m, 'surface_render_method'): pass
 # output: H.264 MP4 next to the .blend
-sc.render.image_settings.media_type = 'VIDEO' if hasattr(sc.render.image_settings, 'media_type') else None
+if hasattr(sc.render.image_settings, 'media_type'): sc.render.image_settings.media_type = 'VIDEO'
 try:
     sc.render.image_settings.file_format = 'FFMPEG'; sc.render.ffmpeg.format = 'MPEG4'; sc.render.ffmpeg.codec = 'H264'
     sc.render.ffmpeg.constant_rate_factor = 'HIGH'; sc.render.ffmpeg.ffmpeg_preset = 'GOOD'
 except Exception as ex: print('ffmpeg', ex)
 sc.render.filepath = '//Nyx_microwave_blender_'
+# Blender 4.4: make sure every animated ID points at its action's slot
+for coll in (bpy.data.objects, bpy.data.cameras, bpy.data.lights, bpy.data.worlds, bpy.data.shape_keys, bpy.data.materials, bpy.data.node_groups):
+    for idb in coll:
+        trees = [idb] + ([idb.node_tree] if hasattr(idb, 'node_tree') and idb.node_tree else [])
+        for x in trees:
+            ad = x.animation_data
+            if ad and ad.action and hasattr(ad, 'action_slot') and ad.action_slot is None and len(ad.action.slots):
+                ad.action_slot = ad.action.slots[0]
 bpy.ops.file.pack_all()
 bpy.ops.wm.save_as_mainfile(filepath=OUT, compress=True)
 print('saved', OUT, round(time.time() - t0, 1))
 
 if TESTS:
-    sc.render.image_settings.media_type = 'IMAGE' if hasattr(sc.render.image_settings, 'media_type') else None
+    if hasattr(sc.render.image_settings, 'media_type'): sc.render.image_settings.media_type = 'IMAGE'
     sc.render.image_settings.file_format = 'PNG'; sc.render.resolution_percentage = 30
     for f in TESTS:
         sc.frame_set(f); sc.render.filepath = f'/home/claude/blend/test_{f:04d}.png'

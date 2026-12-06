@@ -54,9 +54,10 @@ PL = plaid(xxF, yyF) * np.clip(lumT / ref, 0.6, 1.1)[..., None]
 for c in range(3): TOP[..., c] = np.where(shirt_m, PL[..., c], TOP[..., c])
 # open V neckline (cleavage): cut the shirt inside a V under the scoop
 Vt = ((xxF - 1027) / 125) ** 2 + ((yyF - 232) / 170) ** 2 < 1
-def vside(px0, py0): return (yyF - py0) * (1027 - px0) - (xxF - px0) * (442 - py0)
-Vm = (yyF < 442) & (yyF > 200) & (vside(905, 230) * vside(905, 230)[300, 1027] >= 0) & (vside(1149, 230) * vside(1149, 230)[300, 1027] >= 0)
-cutV = (Vt | Vm) & (np.abs(xxF - 1027) < 130) & (yyF < 450) & shirt_m
+def vside(px0, py0): return (yyF - py0) * (1027 - px0) - (xxF - px0) * (VB - py0)
+VB = 405
+Vm = (yyF < VB) & (yyF > 200) & (vside(905, 230) * vside(905, 230)[300, 1027] >= 0) & (vside(1149, 230) * vside(1149, 230)[300, 1027] >= 0)
+cutV = (Vt | Vm) & (np.abs(xxF - 1027) < 130) & (yyF < VB + 6) & shirt_m
 TOP[..., 3] = np.where(cutV, 0, TOP[..., 3])
 # a darker placket line + collar edge shading along the V
 edge = (~cutV) & shirt_m & (np.abs(yyF - 300) < 160)
