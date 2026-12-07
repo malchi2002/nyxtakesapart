@@ -676,7 +676,14 @@ function animateBody(t, dt) {
   const nod = Math.exp(-Math.pow((t - body.nodT - 0.15) / 0.13, 2)) * 0.14;
   let yawT = 0.06 + Math.sin(t * 0.7) * 0.05 - twist * 0.6, pitchT = 0.08 + Math.sin(t * 1.1) * 0.025;
   if (body.look === 'door') { yawT = -0.05; pitchT = 0.42; }
-  if (EP.on) { yawT += EP.headYaw || 0; pitchT += EP.headPitch || 0; if (EP.pip) { yawT = Math.sin(t * 0.7) * 0.05; pitchT = 0.02; } }
+  if (EP.on) { yawT += EP.headYaw || 0; pitchT += EP.headPitch || 0; if (EP.pip) { yawT = Math.sin(t * 0.7) * 0.05; pitchT = 0.02; }
+    else if (EP.hostVisible) {      // eye contact: turn the head (and a little of the chest) toward the lens
+      const hp = nb('head').getWorldPosition(new THREE.Vector3()), cq = nb('chest').getWorldQuaternion(new THREE.Quaternion()).invert();
+      const v = camera.position.clone().sub(hp).applyQuaternion(cq), cy = THREE.MathUtils.clamp(Math.atan2(v.x, v.z), -1.0, 1.0), cp = THREE.MathUtils.clamp(-Math.atan2(v.y, Math.hypot(v.x, v.z)), -0.5, 0.5);
+      const look = Math.abs(POSE.lookYaw) > 0.12 || Math.abs(POSE.lookPitch) > 0.25 ? 0.25 : 0.9;   // she's looking at a thing -> mostly keep that
+      EP.camLook = (EP.camLook ?? look) + (look - (EP.camLook ?? look)) * (1 - Math.exp(-dt * 3));
+      yawT += (cy - yawT) * EP.camLook; pitchT += (cp + 0.04 - pitchT) * EP.camLook * 0.8;
+      nb('chest') && (nb('chest').rotation.y += cy * 0.25 * EP.camLook); } }
   const yaw = S.yaw.up(yawT, dt, 2.2, 0.6), pitch = S.pitch.up(pitchT, dt, 2.6, 0.55);
   nb('neck').rotation.set(pitch * 0.4 - pitchJ * 0.6, yaw * 0.5, -roll * 0.4 - rollJ * 0.6);
   nb('head').rotation.set(pitch * 0.6 + nod + face.headCur[0] - pitchJ * 0.3, yaw * 0.5, Math.sin(t * 0.6 + 1) * 0.04 + face.headCur[1] - roll * 0.3 - rollJ * 0.3);
@@ -1413,10 +1420,10 @@ function buildProps() {
     g.children.forEach(c => c.position.y += 0.03); });
   prop('fork', g => { mk(new THREE.BoxGeometry(0.012, 0.11, 0.005), toon('#c9ced4'), 0, 0.02, 0, g);
     for (let i = 0; i < 4; i++) mk(new THREE.BoxGeometry(0.0025, 0.045, 0.003), toon('#c9ced4'), -0.0075 + i * 0.005, 0.095, 0, g); });
-  prop('candy', g => { mk(new THREE.BoxGeometry(0.04, 0.085, 0.008), toon('#5a2e17'), 0, 0, 0, g); mk(new THREE.BoxGeometry(0.042, 0.05, 0.01), toon('#d63a3a'), 0, -0.025, 0, g);
+  prop('candy', g => { mk(new THREE.BoxGeometry(0.04, 0.085, 0.008), toon('#9a5a32'), 0, 0, 0, g); mk(new THREE.BoxGeometry(0.042, 0.05, 0.01), toon('#ff4a3a'), 0, -0.025, 0, g);
     const t = canvasTex(64, 32, (c) => { c.fillStyle = '#d63a3a'; c.fillRect(0, 0, 64, 32); c.fillStyle = '#ffe27a'; c.font = 'bold 18px sans-serif'; c.textAlign = 'center'; c.fillText('YUM', 32, 23); });
     const lab = mk(new THREE.PlaneGeometry(0.044, 0.024), new THREE.MeshBasicMaterial({ map: t }), 0, -0.022, 0.0095, g); lab.castShadow = false;
-    g.userData.drips = []; for (let i = 0; i < 3; i++) { const d = mk(new THREE.SphereGeometry(0.006, 6, 5), toon('#5a2e17'), -0.012 + i * 0.012, -0.05, 0.004, g); d.visible = false; g.userData.drips.push(d); } });
+    g.userData.drips = []; for (let i = 0; i < 3; i++) { const d = mk(new THREE.SphereGeometry(0.006, 6, 5), toon('#8a4a28'), -0.012 + i * 0.012, -0.05, 0.004, g); d.visible = false; g.userData.drips.push(d); } });
 }
 
 // ----- whole-body pose state (springs) -----
@@ -1481,17 +1488,17 @@ function epBodyPose(t, dt) {      // called from animateBody in episode mode (af
 const food = () => WP('K', 0.02, 0.86, -0.1);
 const MW = [
   { w: "You're starving… and dinner is *ice* *cold.*", set: 'K', face: 'Sad', emote: ['cold', 1.5], sfx: ['shiver'],
-    start: () => { POSE.lean = 0.12; POSE.lookPitch = 0.35; },
+    start: () => { POSE.lean = 0.06; POSE.lookPitch = 0.18; },
     act: (k) => { if (k > 0.75 && EP.flag === 1) { EP.flag = 2; setFace('Pout'); } // pokes the drumstick... then flinches, hugs herself shivering
       if (k < 0.5) { setGesture('right', reach('right', () => food().add(new THREE.Vector3(0, 0.02 + Math.max(0, Math.sin(simT * 9)) * 0.02, 0)), { fingers: [0.75, 0, 1, 1, 1], palm: [-0.3, -1, 0.2] }), simT, 0.45); setGesture('left', 'side', simT, 0.5); }
       else if (!EP.flag) { EP.flag = 1; POSE.lean = 0; POSE.lookPitch = 0; setFace('Shocked'); hopNow(0.03); setGesture('right', 'shiver', simT, 0.3); setGesture('left', 'shiver', simT, 0.3); setTimeoutSim(() => setFace('Sad'), 0.5); }
     } },
   { w: "So you light a *fire…* and wait.", set: 'F', face: 'Squee', sfx: ['fireStart'],
-    start: () => { POSE.squat = 0.85; POSE.lookPitch = 0.3; hold('fan', 'right', [0.07, -0.01, 0.02], [0, 0, -0.3]); },
+    start: () => { POSE.squat = 0.9; POSE.lean = -0.08; POSE.lookPitch = 0.05; hold('fan', 'right', [0.07, -0.01, 0.02], [0, 0, -0.3]); },
     R: live('right', (B, k, t) => ({ pos: B.at(0.08, -0.3 + Math.sin(t * 6.5) * 0.06, 0.4), pole: B.dir(0.8, -1, -0.2), palm: B.dir(-1, 0, 0.35 * Math.sin(t * 6.5 - 0.6)), axis: B.dir(0.1, 0.2, 1), fingers: [0.8, 0.9, 1, 1, 1] })),
     L: live('left', (B) => ({ pos: B.at(0.12, -0.42, 0.2), pole: B.dir(1, -0.5, -0.3), palm: B.dir(0, -1, 0), axis: B.dir(0, -0.4, 1), fingers: RELAX })) },
   { w: "And wait…", set: 'F', face: 'Sleepy', emote: ['zzz', 0.2], sfx: ['tick'],
-    start: () => { POSE.squat = 0.95; POSE.lookPitch = 0.1; POSE.lean = -0.05; },
+    start: () => { POSE.squat = 0.95; POSE.lookPitch = 0.0; POSE.lean = -0.1; },
     R: live('right', (B, k, t) => ({ pos: B.at(0.08, -0.3 + Math.sin(t * 3) * 0.02, 0.36), pole: B.dir(0.8, -1, -0.2), palm: B.dir(-1, 0, 0.1), axis: B.dir(0.1, 0.2, 1), fingers: [0.8, 0.9, 1, 1, 1] })),
     L: 'chin' },
   { w: "The outside *burns,* but the middle is still *frozen!*", set: 'C', fx: 'burn', sfx: ['sizzle'], labels: [{ text: 'BURNT', at: [0, 1.72, 0.1], cls: '' }, { text: 'FROZEN', at: [0, 1.2, 0.1], cls: 'blue' }] },
@@ -1532,7 +1539,9 @@ const MW = [
 
 // cold open (the hook): the fork-in-the-microwave payoff first, then smash-cut back to the start of the story
 if (new URLSearchParams(location.search).get('hook') !== '0') {
-  const fk = MW.find(l => l.fx === 'fork'); MW.unshift({ ...fk, cold: true, face: 'Shocked', w: "Just… never put a *fork* in it." });
+  const fk = MW.find(l => l.fx === 'fork');
+  MW.unshift({ ...fk, cold: true, face: 'Shocked', w: "Just… never put a *fork* in it.", start: () => { POSE.turn = -0.2; setGesture('right', 'pointSide', simT); },
+    act: (k) => { if (k > 0.3 && !EP.flag) { EP.flag = 1; setFace('Shocked'); emote('!!'); hopNow(0.08); POSE.turn = -0.1; setGesture('left', 'spread', simT, 0.25); setGesture('right', 'spread', simT, 0.25); } } });
 }
 let tAcc = 0.4;
 for (const l of MW) { const n = l.w.split(/\s+/).length; l.d = Math.max(1.4, n * 0.3 + 0.45); l.t = tAcc; tAcc += l.d; }
@@ -1566,22 +1575,24 @@ const INSERTS = {
   [0 + _HK]: () => food().clone(),
   [1 + _HK]: () => F.userData.flames[0].getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.05, 0)),
   [2 + _HK]: () => F.userData.flames[0].getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.05, 0)),
-  [18 + _HK]: () => WP('N', 0.6, 1.08, -0.3),
 };
 const HOOK_SPARK = () => { N9.updateMatrixWorld(true); return N9.userData.fork.getWorldPosition(new THREE.Vector3()); };
 const SHOT_SEQ = ['MCU', 'MED', 'MCU', 'INS', 'MED', 'MCU', 'WIDE'];
 function planShots(li, L, t, newSet) {
-  const set = EP.set, host = EP.hostVisible, n = L.cold ? 2 : Math.max(1, Math.min(3, Math.round(L.d / 1.9))), shots = [];
+  const set = EP.set, host = EP.hostVisible, n = L.cold || L.cam ? 2 : li === MW.length - 1 ? 1 : Math.max(1, Math.min(3, Math.round(L.d / 1.9))), shots = [];
   for (let i = 0; i < n; i++) {
     const t0 = t + (L.d * i) / n; let type;
     if (L.cold) type = i === 0 ? 'HOOK' : 'MCU';
-    else if (L.cam) type = 'SET';
+    else if (L.cam) type = i === 0 && n > 1 ? 'MCU' : 'SET';
+    else if (li === MW.length - 1) type = 'MED';
     else if (!host) type = i % 2 ? 'DIAG2' : 'DIAG';
-    else if (newSet && i === 0) type = 'WIDE';
-    else if (INSERTS[li] && n > 1 && i === n - 1) type = 'INS';
+    else if (newSet && i === 0 && !INSERTS[li] && (() => { const h = set.userData.host, c = set.userData.cam; if (!h || !c) return true;
+      const f = new THREE.Vector3(Math.sin(h.yaw || 0), 0, Math.cos(h.yaw || 0)), d = new THREE.Vector3(c.pos[0] - h.pos[0], 0, c.pos[2] - h.pos[1]).normalize(); return f.dot(d) > 0.5; })()) type = 'WIDE';
+    else if (INSERTS[li] && n > 1 && i === 0) type = 'INS';
     else { type = SHOT_SEQ[(li * 3 + i * 2) % SHOT_SEQ.length]; if (type === 'INS') type = 'MED'; }
     const k = li * 5 + i * 3;
-    shots.push({ t0, type, yaw: [-0.42, 0.28, 0.5, -0.18, 0.12, -0.55][k % 6], u: [0.4, 0.6, 0.5, 0.62, 0.42][k % 5],
+    const last = li === MW.length - 1;
+    shots.push({ t0, type, yaw: last ? 0.08 : [-0.42, 0.28, 0.5, -0.18, 0.12, -0.55][k % 6], u: last ? 0.5 : [0.4, 0.6, 0.5, 0.62, 0.42][k % 5],
       push: [1.0, 1.08, 1.0, 0.95][k % 4], push1: [1.18, 1.25, 1.12, 1.3][k % 4], dur: L.d / n });
   }
   EP.shots = shots; EP.shotI = -1;
@@ -1612,7 +1623,10 @@ function directorCam() {
     if (S.type === 'MCU') { subj = head.clone().lerp(hips, 0.22); H = 0.8; } else { subj = head.clone().lerp(hips, 0.5); H = 1.2; } }
   if (dirCam.snap) dirCam.tgt.copy(subj); else dirCam.tgt.lerp(subj, 0.12);
   dirCam.snap = false;
-  const base = cpos.clone().sub(ctgt); base.y = 0; base.normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), S.yaw);
+  const setDir = cpos.clone().sub(ctgt); setDir.y = 0; setDir.normalize();
+  const hq = nb('hips').getWorldQuaternion(new THREE.Quaternion()); const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(hq); fwd.y = 0; fwd.normalize();
+  const base = (S.type === 'INS' || S.type === 'HOOK') ? setDir.clone() : (fwd.dot(setDir) > -0.2 ? setDir.clone().lerp(fwd, 0.7) : setDir.clone()).normalize();
+  base.applyAxisAngle(new THREE.Vector3(0, 1, 0), (S.type === 'INS' || S.type === 'HOOK') ? S.yaw : S.yaw * 0.6);
   const dist = (H / 2) / th / zoom;
   const right = new THREE.Vector3(0, 1, 0).cross(base).normalize().negate();
   const W = H * asp;
@@ -1631,7 +1645,7 @@ function directorCam() {
 function epCamera() {
   if (EP.camOverride) { const c = EP.camOverride; camera.position.copy(c.pos); camera.fov = c.fov; camera.aspect = renderer.domElement.width / renderer.domElement.height; camera.updateProjectionMatrix(); camera.lookAt(c.tgt); return; }
   if (!EP.cam || !EP.set) return;
-  if (EP.cam !== 'pocket' && !EP.noDirector && directorCam()) return;
+  if (!EP.noDirector && directorCam()) return;
   if (EP.cam === 'pocket') { const p = PROPS.candy.getWorldPosition(new THREE.Vector3()); camera.position.copy(p.clone().add(new THREE.Vector3(0.12, 0.06, 0.5))); camera.fov = 30; camera.aspect = renderer.domElement.width / renderer.domElement.height; camera.updateProjectionMatrix(); camera.lookAt(p.clone().add(new THREE.Vector3(0, 0.08, 0))); return; }
   const o = EP.set.position, c = EP.cam, k = Math.min(1, (simT - EP.camT0) / 6) * 0.06;       // slow push-in
   const pos = new THREE.Vector3(o.x + c.pos[0], c.pos[1], c.pos[2]), tgt = new THREE.Vector3(o.x + c.tgt[0], c.tgt[1], c.tgt[2]);

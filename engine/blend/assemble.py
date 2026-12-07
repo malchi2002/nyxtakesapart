@@ -479,7 +479,7 @@ try:
     sc.render.image_settings.file_format = 'FFMPEG'; sc.render.ffmpeg.format = 'MPEG4'; sc.render.ffmpeg.codec = 'H264'
     sc.render.ffmpeg.constant_rate_factor = 'HIGH'; sc.render.ffmpeg.ffmpeg_preset = 'GOOD'
 except Exception as ex: print('ffmpeg', ex)
-sc.render.filepath = '//Nyx_microwave_seidon_' if STYLE == 'seidon' else '//Nyx_microwave_blender_'
+sc.render.filepath = os.environ.get('RNAME', '//Nyx_microwave_seidon_' if STYLE == 'seidon' else '//Nyx_microwave_blender_')
 # Blender 4.4: make sure every animated ID points at its action's slot
 for coll in (bpy.data.objects, bpy.data.cameras, bpy.data.lights, bpy.data.worlds, bpy.data.shape_keys, bpy.data.materials, bpy.data.node_groups):
     for idb in coll:
@@ -491,7 +491,7 @@ for coll in (bpy.data.objects, bpy.data.cameras, bpy.data.lights, bpy.data.world
 # linked scene for the PiP pass (same objects/animation, its own camera + size + output)
 pipsc = sc.copy(); pipsc.name = 'PiP'
 pipsc.camera = pip; pipsc.render.resolution_x, pipsc.render.resolution_y = (180, 240) if STYLE == 'seidon' else (540, 720)
-pipsc.render.filepath = '//Nyx_microwave_seidon_pip_' if STYLE == 'seidon' else '//Nyx_microwave_pip_'
+pipsc.render.filepath = os.environ.get('RNAME', '//Nyx_microwave_seidon_' if STYLE == 'seidon' else '//Nyx_microwave_') + 'pip_'
 bpy.ops.file.pack_all()
 bpy.ops.wm.save_as_mainfile(filepath=OUT, compress=True)
 print('saved', OUT, round(time.time() - t0, 1))
