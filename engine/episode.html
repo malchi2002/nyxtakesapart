@@ -1664,7 +1664,9 @@ function runEpisode(t) {
   EP.lk = (lt - L.t) / L.d; if (L.act && !EP.pip) L.act(EP.lk, 1 / 60);
   if (EP.pip) { const k = Math.floor((lt - L.t) / 1.1) % 4; const g = ['explain', 'spread', 'point', 'chin'][k]; if (EP.pipG !== g) { EP.pipG = g; setGesture(k % 2 ? 'left' : 'right', g === 'point' ? 'explain' : g, t, 0.5); setGesture(k % 2 ? 'right' : 'left', 'side', t, 0.6); } }
   // captions: one word at a time
-  const words = L.w.split(/\s+/), per = L.d * 0.9 / words.length, wi = Math.min(words.length - 1, Math.floor((lt - L.t) / per));
+  const words = L.w.split(/\s+/), per = L.d * 0.9 / words.length;
+  let wi = Math.min(words.length - 1, Math.floor((lt - L.t) / per));
+  if (L.wt && L.wt.length === words.length) { wi = 0; for (let k = 0; k < L.wt.length; k++) if (lt >= L.wt[k] - 0.03) wi = k; }   // captions locked to the voice's word timings
   const raw = words[wi].replace(/…/g, ''), hi = raw.includes('*');
   if (wi !== EP.word) { EP.word = wi; if (hi) body.nodT = t;
     if (hi) EP.punchT = t;
@@ -2079,6 +2081,7 @@ window.studio = {
   epLength: () => MW_LEN,
   mkLoad: (d) => { MK.data = d; }, mkPlay: () => { MK.t0 = simT; }, mkLength: () => MK.data.n / 30, mkJoints: () => mkJoints(), mkSetCams: (c) => { MK.cams = c; }, mkInfo: () => ({ f: MK.f, shot: MK.shot }),
   penStats: () => ({ pen: EP.pen || 0, n: EP.penN || 0, slices: BODY_SLICES?.length }),
+  setWordTimes: (arr) => { arr.forEach((w, i) => { if (MW[i] && w) MW[i].wt = w; }); },
   setLineTimes: (arr, total) => { arr.forEach(([t, d], i) => { if (MW[i]) { MW[i].t = t; MW[i].d = d; } }); MW_LEN = total; },
   setMouthEnv: (env) => { EP.env = env; },
   bakeInit: () => bkInit(), bakeGLB: () => bkExportGLB(), bakeFrame: () => bkFrame(),

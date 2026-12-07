@@ -360,12 +360,12 @@ for m in bpy.data.materials:
                 if 'Face_00_SKIN' in fm.name and not fm.name.startswith('MToon'): fimg = fm.vrm_addon_extension.mtoon1.pbr_metallic_roughness.base_color_texture.index.source
             fa = np.array(fimg.pixels[:], np.float32).reshape(-1, 4)
             sel = (fa[:, 3] > 0.98) & (fa[:, 0] > 0.78) & (fa[:, 0] >= fa[:, 1]) & (fa[:, 1] >= fa[:, 2]) & (fa[:, 0] - fa[:, 2] < 0.28)
-            sk = np.median(fa[sel][:, :3], 0) * (np.array([1.0, 0.95, 0.92]) if STYLE == 'mika' else 1.0)   # warmer, peachier skin          # Blender image pixels are linear-ish for sRGB images? convert below
+            sk = np.median(fa[sel][:, :3], 0) * (np.array([1.0, 0.95, 0.92]) if STYLE in ('mika', 'seidon') else 1.0)   # warmer, peachier skin          # Blender image pixels are linear-ish for sRGB images? convert below
             lin = [((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92 for c in sk]
             mt.pbr_metallic_roughness.base_color_texture.index.source = None
             mt.pbr_metallic_roughness.base_color_factor = (*lin, 1.0)
             ext = mt.extensions.vrmc_materials_mtoon; ext.shade_multiply_texture.index.source = None
-            ext.shade_color_factor = tuple(c * 0.86 for c in lin)
+            ext.shade_color_factor = (lin[0] * 0.93, lin[1] * 0.74, lin[2] * 0.72) if STYLE in ('mika', 'seidon') else tuple(c * 0.86 for c in lin)
             print('skin tone', sk)
         except Exception as ex: print('skin', ex)
 # no outline shell on the cut-away shirt / flap (it renders as black flaps where the alpha cut is)
@@ -384,7 +384,7 @@ for o in vrm_objs:
             pass
 # ---------------- reference-reel look: pixel-art textures on the body + clothes, flat bright toon shading, no outlines ----------------
 STYLE = os.environ.get('STYLE', 'mika')
-if STYLE == 'mika':
+if STYLE in ('mika', 'seidon'):
     PIX = int(os.environ.get('PIX', '16')); pdone = {}
     for m in bpy.data.materials:
         if m.name.startswith('MToon Outline'): continue
@@ -392,14 +392,20 @@ if STYLE == 'mika':
         except Exception: continue
         if not mt.enabled if hasattr(mt, 'enabled') else False: continue
         ext = mt.extensions.vrmc_materials_mtoon
-        try: ext.outline_width_mode = 'none'
-        except Exception: pass
+        try:
+            if STYLE == 'seidon':          # thin dark ink line around every shape, like hand-drawn pixel art
+                ext.outline_width_mode = 'worldCoordinates'; ext.outline_width_factor = 0.0045; ext.outline_color_factor = (0.07, 0.05, 0.05); ext.outline_lighting_mix_factor = 0.0
+            else: ext.outline_width_mode = 'none'
+        except Exception as ex: print('outline', ex)
         if 'SKIN' in m.name: continue          # skin keeps the tuned flat tone (toon edits made it render pure white)
         if any(k in m.name for k in ('FACE', 'Face', 'EYE', 'Eye', 'Brow', 'MOUTH', 'Mouth')):   # face keeps its own painted shading, just warmer
             try: mt.pbr_metallic_roughness.base_color_factor = (1.0, 0.94, 0.9, 1.0)
             except Exception: pass
             continue
-        face_like = any(k in m.name for k in ('HAIR', 'Hair'))
+        face_like = False
+        if any(k in m.name for k in ('HAIR', 'Hair')):
+            try: ext.matcap_factor = (0.0, 0.0, 0.0); ext.matcap_texture.index.source = None
+            except Exception: pass
         # flat toon: hard light/shadow edge, shadows only a touch darker and warmer than the lit colour, no rim glow
         try:
             ext.shading_toony_factor = 0.95; ext.shading_shift_factor = -0.25
@@ -423,6 +429,10 @@ if STYLE == 'mika':
             small = px[:sh * PIX, :sw * PIX].reshape(sh, PIX, sw, PIX, 4)
             a = small[..., 3:4]; col = (small[..., :3] * a).sum((1, 3)) / np.maximum(a.sum((1, 3)), 1e-6); al = a.mean((1, 3))
             al = np.where(al > 0.5, 1.0, 0.0)                                  # crisp cut-out edges, like pixel art
+            lum = col.mean(-1, keepdims=True); col = np.clip(lum + (col - lum) * float(os.environ.get('SAT', '1.2')), 0, 1)   # bolder, more saturated colours
+            col = np.clip((col - 0.5) * 1.08 + 0.5 + 0.02, 0, 1)
+            if any(k in m.name for k in ('HAIR', 'Hair')):       # hair: flat painted bands instead of a smooth glossy gradient
+                lv = col.max(-1, keepdims=True); q = np.round(lv * 5) / 5; col = np.clip(col * (q / np.maximum(lv, 1e-4)), 0, 1)
             pix = np.concatenate([col, al], -1)
             big = np.repeat(np.repeat(pix, PIX, 0), PIX, 1)
             nb_ = bpy.data.images.new(im.name + '_pix', sw * PIX, sh * PIX, alpha=True); nb_.pixels.foreach_set(big.astype(np.float32).ravel()); nb_.pack()
@@ -443,13 +453,20 @@ for k, v in dict(use_raytracing=True, ray_tracing_method='SCREEN', use_shadows=T
 try: ee.ray_tracing_options.resolution_scale = '1'
 except Exception: pass
 sc.view_settings.view_transform = 'Standard'; sc.view_settings.look = 'None'; sc.view_settings.exposure = -0.2
+if STYLE == 'seidon':           # low-res, aliased render that gets pixel-upscaled + palette-reduced afterwards
+    sc.view_settings.exposure = 0.1; sun_d.energy = 1.9; sun_d.angle = math.radians(4); bgn.inputs[1].default_value = 0.95; sun_d.color = (1.0, 0.92, 0.8)
+    try: sc.view_settings.look = 'Medium Contrast'
+    except Exception as ex: print('look', ex)
+    sc.eevee.taa_render_samples = 16
+    try: sc.render.filter_size = 0.0
+    except Exception: pass
 if STYLE == 'mika':
     sc.view_settings.exposure = 0.0
     try: sc.view_settings.look = 'Medium High Contrast'
     except Exception as ex: print('look', ex)
-    sun_d.energy = 2.1; bgn.inputs[1].default_value = 0.7
+    sun_d.energy = 1.7; sun_d.angle = math.radians(12); bgn.inputs[1].default_value = 1.05
     for fc_ in (wfc.values() if isinstance(wfc, dict) else []): pass
-sc.render.resolution_x, sc.render.resolution_y = 1080, 1920; sc.render.resolution_percentage = 100
+sc.render.resolution_x, sc.render.resolution_y = (360, 640) if STYLE == 'seidon' else (1080, 1920); sc.render.resolution_percentage = 100
 sc.render.fps = FPS; sc.frame_start = 1; sc.frame_end = N
 sc.render.film_transparent = False
 for o in set_objs + vrm_objs:
@@ -462,7 +479,7 @@ try:
     sc.render.image_settings.file_format = 'FFMPEG'; sc.render.ffmpeg.format = 'MPEG4'; sc.render.ffmpeg.codec = 'H264'
     sc.render.ffmpeg.constant_rate_factor = 'HIGH'; sc.render.ffmpeg.ffmpeg_preset = 'GOOD'
 except Exception as ex: print('ffmpeg', ex)
-sc.render.filepath = '//Nyx_microwave_blender_'
+sc.render.filepath = '//Nyx_microwave_seidon_' if STYLE == 'seidon' else '//Nyx_microwave_blender_'
 # Blender 4.4: make sure every animated ID points at its action's slot
 for coll in (bpy.data.objects, bpy.data.cameras, bpy.data.lights, bpy.data.worlds, bpy.data.shape_keys, bpy.data.materials, bpy.data.node_groups):
     for idb in coll:
@@ -473,15 +490,15 @@ for coll in (bpy.data.objects, bpy.data.cameras, bpy.data.lights, bpy.data.world
                 ad.action_slot = ad.action.slots[0]
 # linked scene for the PiP pass (same objects/animation, its own camera + size + output)
 pipsc = sc.copy(); pipsc.name = 'PiP'
-pipsc.camera = pip; pipsc.render.resolution_x, pipsc.render.resolution_y = 540, 720
-pipsc.render.filepath = '//Nyx_microwave_pip_'
+pipsc.camera = pip; pipsc.render.resolution_x, pipsc.render.resolution_y = (180, 240) if STYLE == 'seidon' else (540, 720)
+pipsc.render.filepath = '//Nyx_microwave_seidon_pip_' if STYLE == 'seidon' else '//Nyx_microwave_pip_'
 bpy.ops.file.pack_all()
 bpy.ops.wm.save_as_mainfile(filepath=OUT, compress=True)
 print('saved', OUT, round(time.time() - t0, 1))
 
 if TESTS:
     if hasattr(sc.render.image_settings, 'media_type'): sc.render.image_settings.media_type = 'IMAGE'
-    sc.render.image_settings.file_format = 'PNG'; sc.render.resolution_percentage = 30
+    sc.render.image_settings.file_format = 'PNG'; sc.render.resolution_percentage = 100 if STYLE == 'seidon' else 30
     for f in TESTS:
         sc.frame_set(f); sc.render.filepath = f'/home/claude/blend/test_{f:04d}.png'
         t1 = time.time(); bpy.ops.render.render(write_still=True); print('test frame', f, round(time.time() - t1, 1))
