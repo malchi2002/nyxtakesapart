@@ -397,6 +397,7 @@ if STYLE in ('mika', 'seidon'):
                 ext.outline_width_mode = 'worldCoordinates'; ext.outline_width_factor = 0.0045; ext.outline_color_factor = (0.07, 0.05, 0.05); ext.outline_lighting_mix_factor = 0.0
             else: ext.outline_width_mode = 'none'
         except Exception as ex: print('outline', ex)
+        if m.name.startswith('Nyx2_'): continue  # already hand-made pixel art
         if 'SKIN' in m.name: continue          # skin keeps the tuned flat tone (toon edits made it render pure white)
         if any(k in m.name for k in ('FACE', 'Face', 'EYE', 'Eye', 'Brow', 'MOUTH', 'Mouth')):   # face keeps its own painted shading, just warmer
             try: mt.pbr_metallic_roughness.base_color_factor = (1.0, 0.94, 0.9, 1.0)

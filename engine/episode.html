@@ -1512,7 +1512,7 @@ const MW = [
     act: (k) => { if (k < 0.55) { setGesture('right', reach('right', WP('L', 0.25, 1.06, -0.12), { palm: [-0.2, -1, 0.3], fingers: [0.2, 0.1, 0.15, 0.2, 0.25] }), simT, 0.5); setGesture('left', 'hips', simT, 0.5); POSE.lookPitch = 0.3; POSE.lookYaw = 0.25; }
       else { setGesture('right', 'side', simT, 0.5); setGesture('left', 'pointSide', simT, 0.45); POSE.lookPitch = -0.15; POSE.lookYaw = -0.2; if (!EP.flag) { EP.flag = 1; POSE.turn = -0.15; } } } },
   { w: "In the *1940s,* an engineer named Percy Spencer stood next to one…", set: 'L', face: 'Smug', labels: [{ text: '1945', at: [-0.1, 2.15, -0.5], cls: 'big' }],
-    start: () => { POSE.lookYaw = 0; POSE.lookPitch = 0; POSE.turn = 0.1; const c = PROPS.candy; let pk = null; vrm.scene.traverse(o => { if (o.name === 'J_Sec_Pocket') pk = o; }); (pk || rawB('upperChest')).add(c); c.visible = true; c.scale.setScalar(1); if (pk) { c.position.set(0.004, 0.022, 0.004); c.rotation.set(-0.12, 0, -0.18); } else { c.position.set(-0.04, -0.07, 0.115); c.rotation.set(-0.15, 0, 0.12); } c.userData.melt = 0; },
+    start: () => { POSE.lookYaw = 0; POSE.lookPitch = 0; POSE.turn = 0.1; const c = PROPS.candy; rawB('hips').add(c); c.visible = true; c.scale.setScalar(1); c.position.set(-0.088, -0.035, 0.1); c.rotation.set(-0.1, 0, 0.22);   /* poking out of her shorts' front pocket */ c.userData.melt = 0; },
     R: 'raise', L: 'hips' },
   { w: "…and the *candy* *bar* in his pocket *melted!*", set: 'L', cam: 'pocket', face: 'Shocked', sfx: ['melt'], emote: ['!!', 0.9],
     start: () => { POSE.lookPitch = 0.55; setGesture('left', 'side', simT); },
