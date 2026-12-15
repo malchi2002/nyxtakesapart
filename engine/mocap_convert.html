@@ -1,0 +1,44 @@
+<!DOCTYPE html><html><head><script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/","@pixiv/three-vrm":"https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.6.1/lib/three-vrm.module.js"}}</script></head>
+<body><input type="file" id="vrmFile"><script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+const MAP = { mixamorigHips: 'hips', mixamorigSpine: 'spine', mixamorigSpine1: 'chest', mixamorigSpine2: 'upperChest', mixamorigNeck: 'neck', mixamorigHead: 'head',
+  mixamorigLeftShoulder: 'leftShoulder', mixamorigLeftArm: 'leftUpperArm', mixamorigLeftForeArm: 'leftLowerArm', mixamorigLeftHand: 'leftHand',
+  mixamorigRightShoulder: 'rightShoulder', mixamorigRightArm: 'rightUpperArm', mixamorigRightForeArm: 'rightLowerArm', mixamorigRightHand: 'rightHand',
+  mixamorigLeftUpLeg: 'leftUpperLeg', mixamorigLeftLeg: 'leftLowerLeg', mixamorigLeftFoot: 'leftFoot', mixamorigLeftToeBase: 'leftToes',
+  mixamorigRightUpLeg: 'rightUpperLeg', mixamorigRightLeg: 'rightLowerLeg', mixamorigRightFoot: 'rightFoot', mixamorigRightToeBase: 'rightToes' };
+for (const s of ['Left', 'Right']) for (const [f, v] of [['Thumb', 'Thumb'], ['Index', 'Index'], ['Middle', 'Middle'], ['Ring', 'Ring'], ['Pinky', 'Little']]) {
+  const vs = s.toLowerCase(); const seg = f === 'Thumb' ? ['Metacarpal', 'Proximal', 'Distal'] : ['Proximal', 'Intermediate', 'Distal'];
+  for (let i = 1; i <= 3; i++) MAP[`mixamorig${s}Hand${f}${i}`] = `${vs}${v}${seg[i - 1]}`; }
+let vrm;
+document.getElementById('vrmFile').addEventListener('change', async e => {
+  const l = new GLTFLoader(); l.register(p => new VRMLoaderPlugin(p));
+  const g = await l.loadAsync(URL.createObjectURL(e.target.files[0])); vrm = g.userData.vrm; VRMUtils.rotateVRM0(vrm); window.__meta = vrm.meta?.metaVersion; window.__ready = true; });
+window.convert = (b64) => {
+  const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer;
+  const asset = new FBXLoader().parse(bin, '');
+  const clip = asset.animations[0]; const FPS = 30, n = Math.max(2, Math.round(clip.duration * FPS) + 1);
+  const qa = new THREE.Quaternion(), rri = new THREE.Quaternion(), prw = new THREE.Quaternion(), v3 = new THREE.Vector3();
+  const motionHipsH = asset.getObjectByName('mixamorigHips').position.y;
+  const hipsY = vrm.humanoid.getNormalizedBoneNode('hips').getWorldPosition(v3).y; const scale = hipsY / motionHipsH;
+  const v0 = vrm.meta?.metaVersion === '0';
+  const out = { dur: clip.duration, n, bones: {}, hips: null, hipsH: hipsY };
+  for (const tr of clip.tracks) {
+    const [rn, prop] = tr.name.split('.'); const vb = MAP[rn]; if (!vb || !vrm.humanoid.getNormalizedBoneNode(vb)) continue;
+    const node = asset.getObjectByName(rn);
+    if (prop === 'quaternion') {
+      node.getWorldQuaternion(rri).invert(); node.parent.getWorldQuaternion(prw);
+      const interp = tr.createInterpolant(); const arr = [];
+      for (let i = 0; i < n; i++) { const r = interp.evaluate(Math.min(clip.duration, i / FPS)); qa.fromArray(r).premultiply(prw).multiply(rri);
+        let a = qa.toArray(); if (v0) { a[0] = -a[0]; a[2] = -a[2]; } arr.push(...a.map(x => Math.round(x * 10000) / 10000)); }
+      out.bones[vb] = arr;
+    } else if (prop === 'position' && vb === 'hips') {
+      const interp = tr.createInterpolant(); const arr = [];
+      for (let i = 0; i < n; i++) { const r = interp.evaluate(Math.min(clip.duration, i / FPS)); let a = [r[0] * scale, r[1] * scale, r[2] * scale]; if (v0) { a[0] = -a[0]; a[2] = -a[2]; } arr.push(...a.map(x => Math.round(x * 10000) / 10000)); }
+      out.hips = arr;
+    }
+  }
+  return out; };
+</script></body></html>
